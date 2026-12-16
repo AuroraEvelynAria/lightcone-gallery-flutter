@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -5,7 +6,9 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../data/backup_bundle.dart';
+import '../data/color_backfill.dart';
 import '../data/db.dart';
+import '../data/organize.dart';
 import '../data/repository.dart';
 import '../media/media_channel.dart';
 import '../pixiv/pixiv_client.dart';
@@ -65,6 +68,8 @@ class AppState extends ChangeNotifier {
       final library = await repo.ensurePhoneLibrary();
       final gallery = await repo.scanLibrary(library, rows);
       bumpData();
+      // 新入库的图排队补主色调（内部有互斥锁，重复踢没副作用）。
+      kickColorBackfill();
       return '作品库新入库 ${artworks.inserted}（已在库 ${artworks.duplicates}）；'
           '图库新增 ${gallery.inserted}（未变 ${gallery.duplicates}）';
     } catch (e) {
@@ -74,6 +79,12 @@ class AppState extends ChangeNotifier {
       scanMessage = null;
       notifyListeners();
     }
+  }
+
+  /// 主色调补算的踢脚：扫描完成后与启动时各调一次。
+  /// `ColorBackfill` 内部有互斥锁，重复调用安全；fire-and-forget。
+  void kickColorBackfill() {
+    unawaited(ColorBackfill.runAll(repo.db));
   }
 
   /// 导入备份：SAF 选文件 → 校验 → 换库 → 还原画师头像。
@@ -218,6 +229,69 @@ class AppState extends ChangeNotifier {
         await File(path).delete();
       } catch (_) {}
     }
+  }
+
+  /// 规划「按画师整理目录」：读 MediaStore 顶层散文件 + 本地画师元数据。
+  Future<OrganizePlan> buildOrganizePlan() async {
+    final root = repo.libraryRoot;
+    final rootRelative = rootedRelativePath(root);
+    if (rootRelative == null) {
+      return OrganizePlan(
+        rootPath: root,
+        rootRelative: '',
+        moves: const [],
+        skipped: const [],
+      );
+    }
+    final rows = await MediaChannel.listImages(root: root);
+    final pids = <String>{};
+    for (final row in rows) {
+      if (row.relativePath != rootRelative) continue;
+      final pid = pidFromPixezFile(row.name);
+      if (pid != null) pids.add(pid);
+    }
+    final meta = await repo.artistRefsForPids(pids);
+    return planOrganizeByArtist(rootPath: root, rows: rows, meta: meta);
+  }
+
+  /// 执行「按画师整理目录」：原生移动 + 同步数据库路径 + 刷新。
+  Future<String> applyOrganizeByArtist(OrganizePlan plan) async {
+    if (plan.moves.isEmpty) return '没有可以整理的散落文件';
+    try {
+      await repo.db.execute('PRAGMA wal_checkpoint(FULL)');
+    } catch (_) {}
+    final outcome = await MediaChannel.organizeByArtist(
+      root: plan.rootPath,
+      rootRelative: plan.rootRelative,
+      moves: plan.moves,
+      dbBackupPath: repo.db.path,
+    );
+    if (outcome.unsupported) return '当前平台不支持整理目录（需要 Android 11+）';
+    if (outcome.cancelled) return '已取消，未改动任何文件';
+    if (outcome.moved.isEmpty) {
+      final reason =
+          outcome.error ??
+          (outcome.failed.isNotEmpty ? outcome.failed.first.reason : '未知原因');
+      return '整理失败：$reason';
+    }
+    final moved = [
+      for (final m in outcome.moved)
+        if (m.fromPath.isNotEmpty && m.toPath.isNotEmpty)
+          (from: m.fromPath, to: m.toPath),
+    ];
+    await repo.applyMovedPaths(moved);
+    bumpData();
+    final buffer = StringBuffer('已按画师整理 ${outcome.moved.length} 个文件');
+    if (outcome.failed.isNotEmpty) {
+      buffer.write('，失败 ${outcome.failed.length} 个');
+    }
+    if (outcome.dbBackup != null && outcome.dbBackup!.isNotEmpty) {
+      buffer.write('；数据库快照 ${outcome.dbBackup}');
+    }
+    if (outcome.manifest != null && outcome.manifest!.isNotEmpty) {
+      buffer.write('；回滚清单 ${outcome.manifest}');
+    }
+    return buffer.toString();
   }
 
   /// 补全元数据：一批接一批跑，直到没有待补全 / 叫停 / 撞限流。

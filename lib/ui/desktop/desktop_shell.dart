@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../media/media_channel.dart';
 import '../../state/app_state.dart';
 import '../artworks_screen.dart';
 import '../brand.dart';
@@ -30,7 +31,11 @@ class _DesktopShellState extends State<DesktopShell> {
   static const _sidebarWidth = 232.0;
   static const _titles = ['全部图片', '作品库', '搜索', '分类'];
   static const _tabs = [
-    (icon: Icons.photo_library_outlined, active: Icons.photo_library, label: '图库'),
+    (
+      icon: Icons.photo_library_outlined,
+      active: Icons.photo_library,
+      label: '图库',
+    ),
     (icon: Icons.folder_outlined, active: Icons.folder, label: '作品库'),
     (icon: Icons.search, active: Icons.search, label: '搜索'),
     (icon: Icons.category_outlined, active: Icons.category, label: '分类'),
@@ -76,6 +81,14 @@ class _DesktopShellState extends State<DesktopShell> {
     messenger.showSnackBar(SnackBar(content: Text(message)));
   }
 
+  /// 以图搜图：外部站点交给默认浏览器，应用内不嵌 WebView。
+  Future<void> _openReverseImageSearch() async {
+    final ok = await MediaChannel.openUrl(kReverseImageSearchUrl);
+    if (!mounted || ok) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('没有可以打开浏览器的应用')));
+  }
+
   void _openSettings() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -105,6 +118,8 @@ class _DesktopShellState extends State<DesktopShell> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    // 侧栏与内容之间不画线：面板色差已经足够分层，Android 端的
+    // AppBar / NavigationBar 本来也不画线 —— 两端观感一致。
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyF, control: true):
@@ -120,7 +135,6 @@ class _DesktopShellState extends State<DesktopShell> {
           body: Row(
             children: [
               _buildSidebar(scheme),
-              VerticalDivider(width: 1, color: scheme.outlineVariant),
               Expanded(child: _buildContent(scheme)),
             ],
           ),
@@ -170,7 +184,6 @@ class _DesktopShellState extends State<DesktopShell> {
     return Column(
       children: [
         _buildToolbar(scheme),
-        Divider(height: 1, color: scheme.outlineVariant),
         Expanded(
           child: IndexedStack(
             index: _index,
@@ -201,9 +214,8 @@ class _DesktopShellState extends State<DesktopShell> {
           children: [
             Text(
               _titles[_index],
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w600),
             ),
             const Spacer(),
             SizedBox(
@@ -231,6 +243,14 @@ class _DesktopShellState extends State<DesktopShell> {
               ),
             ),
             const SizedBox(width: 12),
+            // 以图搜图：外部工具站，用默认浏览器打开（和搜索框并排，
+            // 与 Pixez 的入口位置一致）。
+            IconButton(
+              icon: const Icon(Icons.image_search, size: 20),
+              tooltip: '以图搜图（外部网站）',
+              onPressed: _openReverseImageSearch,
+            ),
+            const SizedBox(width: 4),
             if (widget.state.scanning)
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 12),

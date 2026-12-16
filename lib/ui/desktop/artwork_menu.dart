@@ -49,6 +49,8 @@ Future<void> showArtworkContextMenu({
           value: 'favorite',
           child: Text(favorite ? '取消收藏' : '收藏'),
         ),
+      if (!batch && primaryPath != null)
+        const PopupMenuItem(value: 'wallpaper', child: Text('设为壁纸')),
       if (batch && onBatchFavorite != null)
         PopupMenuItem(
           value: 'batch-favorite',
@@ -87,6 +89,12 @@ Future<void> showArtworkContextMenu({
       onOpen?.call();
     case 'favorite':
       onToggleFavorite?.call();
+    case 'wallpaper':
+      // 主屏壁纸：Windows 走 SystemParametersInfoW，Android 走 MediaStore。
+      final ok = await MediaChannel.setWallpaper(primaryPath!, target: 'home');
+      messenger?.showSnackBar(
+        SnackBar(content: Text(ok ? '已设为壁纸' : '设置壁纸失败')),
+      );
     case 'batch-favorite':
       onBatchFavorite?.call();
     case 'batch-remove':

@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../data/models.dart';
+import '../data/tag_groups.dart';
+import '../data/tag_zh.dart';
 import '../state/app_state.dart';
 import 'artist_avatar_view.dart';
 import 'artist_screen.dart';
@@ -20,7 +22,7 @@ class BrowseScreen extends StatefulWidget {
 
 class _BrowseScreenState extends State<BrowseScreen> {
   List<ArtistCount> _artists = const [];
-  List<TagCount> _tags = const [];
+  List<TagSummary> _tags = const [];
   List<TagGalleryRow> _galleries = const [];
   int _aiCount = 0;
   bool _loading = true;
@@ -55,7 +57,7 @@ class _BrowseScreenState extends State<BrowseScreen> {
   Future<void> _load() async {
     final repo = widget.state.repo;
     final artists = await repo.artistCounts();
-    final tags = await repo.tagCounts();
+    final tags = await repo.tagSummaries();
     final galleries = await repo.tagGalleries();
     final aiCount = await repo.aiArtworkCount();
     if (!mounted) return;
@@ -77,10 +79,17 @@ class _BrowseScreenState extends State<BrowseScreen> {
         .toList();
   }
 
-  List<TagCount> get _visibleTags {
+  List<TagSummary> get _visibleTags {
     final q = _query.trim().toLowerCase();
     if (q.isEmpty) return _tags;
-    return _tags.where((t) => t.tag.toLowerCase().contains(q)).toList();
+    // 组名和组内写法都能搜：输「流萤」「firefly」「ホタル」都出同一行。
+    return _tags
+        .where(
+          (t) =>
+              t.name.toLowerCase().contains(q) ||
+              t.aliases.any((alias) => alias.toLowerCase().contains(q)),
+        )
+        .toList();
   }
 
   /// 合成的「AI生成」标签：空搜索或搜 AI 时置顶，别的时候不占位置。
@@ -181,7 +190,7 @@ class _BrowseScreenState extends State<BrowseScreen> {
 
   Widget _buildBody(
     List<ArtistCount> artists,
-    List<TagCount> tags,
+    List<TagSummary> tags,
     List<TagGalleryRow> galleries,
   ) {
     if (_loading) return const Center(child: CircularProgressIndicator());
@@ -214,9 +223,14 @@ class _BrowseScreenState extends State<BrowseScreen> {
         );
       case 1:
         // 原始 AI 标签（AI生成 / AIイラスト / ai…）都被合成标签收编，
-        // 避免同一个意思在列表里出现七八次。
+        // 避免同一个意思在列表里出现七八次。组内全是 AI 写法的组也一起收编。
         final visible = tags
-            .where((t) => !looksLikeAiTag(t.tag))
+            .where(
+              (t) => !(t.isGroup
+                  ? t.aliases.isNotEmpty &&
+                        t.aliases.every((alias) => looksLikeAiTag(alias))
+                  : looksLikeAiTag(t.name)),
+            )
             .toList(growable: false);
         final showAi = _showAi;
         if (visible.isEmpty && !showAi) {
@@ -253,11 +267,53 @@ class _BrowseScreenState extends State<BrowseScreen> {
               );
             }
             final tag = visible[showAi ? index - 1 : index];
+            if (tag.isGroup) {
+              // 组行：中文规范名 + 库内实际存在的其他写法。
+              final others = displayTagAliases(tag.aliases, tag.name);
+              final preview = others.isEmpty
+                  ? ''
+                  : others.length <= 3
+                  ? others.join(' · ')
+                  : '${others.take(3).join(' · ')} …';
+              return ListTile(
+                title: Text(tag.name),
+                subtitle: preview.isEmpty
+                    ? null
+                    : Text(
+                        preview,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                trailing: Text('${tag.count} 张'),
+                onTap: () => _openFiltered(
+                  context,
+                  title: '#${tag.name}',
+                  tags: tag.aliases,
+                  matchAny: true,
+                ),
+              );
+            }
+            final zh = tagZhForDisplay(tag.name);
             return ListTile(
-              title: Text(tag.tag),
+              title: Text(tag.name),
+              subtitle: zh == null
+                  ? null
+                  : Text(
+                      zh,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
               trailing: Text('${tag.count} 张'),
-              onTap: () =>
-                  _openFiltered(context, title: '#${tag.tag}', tags: [tag.tag]),
+              onTap: () => _openFiltered(
+                context,
+                title: '#${tag.name}',
+                tags: tag.aliases,
+                matchAny: true,
+              ),
             );
           },
         );

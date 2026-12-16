@@ -6,12 +6,12 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'data/db.dart';
 import 'data/repository.dart';
+import 'media/windows_window_theme.dart';
 import 'state/app_settings.dart';
 import 'state/app_state.dart';
+import 'ui/app_theme.dart';
 import 'ui/home_shell.dart';
 import 'ui/onboarding_screen.dart';
-import 'ui/palettes.dart';
-import 'ui/tone.dart';
 import 'ui/splash_screen.dart';
 
 void main() {
@@ -55,7 +55,7 @@ class _LightConeBootstrapState extends State<LightConeBootstrap> {
 
   /// 主题对象必须缓存。
   ///
-  /// `_theme` 每调用一次就返回一个新实例，而 MaterialApp 用的是
+  /// `buildTheme` 每调用一次就返回一个新实例，而 MaterialApp 用的是
   /// AnimatedTheme（按 identity 判断要不要过渡）—— 不缓存的话，每一次
   /// setState（滚动、点收藏、状态刷新）都会重新触发一遍主题动画，
   /// 界面上就是一层层没完没了的颜色漂移。
@@ -67,8 +67,8 @@ class _LightConeBootstrapState extends State<LightConeBootstrap> {
     final seed = _settings.palette.seed.toARGB32();
     if (_themeSeed == seed && _lightTheme != null) return;
     _themeSeed = seed;
-    _lightTheme = _theme(Brightness.light, _settings.palette);
-    _darkTheme = _theme(Brightness.dark, _settings.palette);
+    _lightTheme = buildTheme(Brightness.light, _settings.palette);
+    _darkTheme = buildTheme(Brightness.dark, _settings.palette);
   }
 
   @override
@@ -153,6 +153,8 @@ class _LightConeBootstrapState extends State<LightConeBootstrap> {
             SnackBar(content: Text(notice)),
           );
         }
+        // 启动时把主色调的欠账补上（渐进后台管线，不阻塞任何东西）。
+        state.kickColorBackfill();
       });
     } catch (e) {
       if (mounted) setState(() => _error = e);
@@ -201,6 +203,15 @@ class _LightConeBootstrapState extends State<LightConeBootstrap> {
         // 「颜色慢慢化开」的观感；和下面页面切换的时长一致。
         themeAnimationDuration: const Duration(milliseconds: 380),
         themeAnimationCurve: Curves.easeInOutCubic,
+        // Windows 标题栏的颜色跟着**应用**主题走，而不是系统深浅 ——
+        // 否则切浅色时标题栏还是黑的，主题切换会显得「没切干净」。
+        builder: (context, child) {
+          _syncWindowChrome(
+            Theme.of(context).brightness,
+            Theme.of(context).scaffoldBackgroundColor,
+          );
+          return child!;
+        },
         home: AnimatedSwitcher(
           duration: const Duration(milliseconds: 380),
           switchInCurve: Curves.easeOut,
@@ -210,189 +221,19 @@ class _LightConeBootstrapState extends State<LightConeBootstrap> {
       ),
     );
   }
-}
 
-/// 配色：种子色与深色底都跟着色板走（设置里可换）。
-ThemeData _theme(Brightness brightness, ThemePalette palette) {
-  // 有显式令牌就按令牌来（Tauri 那套工业配色）；没有才回退到种子推导。
-  final raw = palette.tones?.of(brightness);
-  final tones = raw == null ? null : softenTones(raw, brightness);
-  final isDark = brightness == Brightness.dark;
-  final scheme = tones != null
-      ? colorSchemeFromTones(tones, brightness)
-      : ColorScheme.fromSeed(
-          seedColor: palette.seed,
-          brightness: brightness,
-          surface: brightness == Brightness.dark
-              ? palette.darkSurface
-              : const Color(0xFFF7F8FC),
-        );
-  final base = ThemeData(
-    useMaterial3: true,
-    colorScheme: scheme,
-    scaffoldBackgroundColor: scheme.surface,
-    splashFactory: InkSparkle.splashFactory,
-    visualDensity: VisualDensity.standard,
-    extensions: tones == null
-        ? null
-        : <ThemeExtension<dynamic>>[ToneTokens.of(tones, brightness)],
-  );
+  /// 上次下发给标题栏的主题。MaterialApp 的 builder 每次 setState 都会跑，
+  /// 重复 invokeMethod 没有意义；主题真正变了才发。
+  Brightness? _chromeBrightness;
 
-  // 令牌体系比 Material 多两级面（panel / kase、kaseHi）和三级线（hair /
-  // lineFaint / lineDim），组件默认值会把这几层压平：Card 默认拿
-  // surfaceContainerLow，那等于 panel —— 暗色下离 bg 只有 6 个色阶，
-  // 网格上的卡片看不出边界。所以全局组件主题在这里一次性覆盖，
-  // 不为「换个底色」逐屏改组件。
-  final themed = tones == null
-      ? base
-      : base.copyWith(
-          cardTheme: CardThemeData(
-            color: tones.cardFace(brightness),
-            surfaceTintColor: Colors.transparent,
-            shadowColor: Colors.transparent,
-            elevation: 0,
-            margin: EdgeInsets.zero,
-            // 描边按明暗决定：浅色交给投影，深色留一条发丝线。
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(ToneLayers.cardRadius),
-              side: BorderSide(
-                color: tones.cardLine(brightness) ?? const Color(0x00000000),
-              ),
-            ),
-          ),
-          // 分隔线一律落到 1px 发丝线：工业界面里线是结构，不是装饰。
-          dividerTheme: DividerThemeData(
-            color: tones.hair,
-            thickness: 1,
-            space: 1,
-          ),
-          appBarTheme: AppBarThemeData(
-            backgroundColor: tones.bg,
-            foregroundColor: tones.fg,
-            surfaceTintColor: Colors.transparent,
-            elevation: 0,
-            scrolledUnderElevation: 0,
-            centerTitle: false,
-          ),
-          navigationBarTheme: NavigationBarThemeData(
-            backgroundColor: tones.panel,
-            surfaceTintColor: Colors.transparent,
-            elevation: 0,
-            // 浅色下 kaseHi 是近白，选中胶囊和底栏几乎同色；用强调色的
-            // 淡染，选中项才有存在感。
-            indicatorColor: isDark
-                ? tones.kaseHi
-                : tones.accent.withValues(alpha: 0.12),
-          ),
-          navigationRailTheme: NavigationRailThemeData(
-            backgroundColor: tones.panel,
-            indicatorColor: isDark
-                ? tones.kaseHi
-                : tones.accent.withValues(alpha: 0.12),
-          ),
-          dialogTheme: DialogThemeData(
-            backgroundColor: tones.panel,
-            surfaceTintColor: Colors.transparent,
-            elevation: 0,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-              side: BorderSide(color: tones.hair),
-            ),
-          ),
-          bottomSheetTheme: BottomSheetThemeData(
-            backgroundColor: tones.panel,
-            surfaceTintColor: Colors.transparent,
-            elevation: 0,
-            modalBackgroundColor: tones.panel,
-            shape: const RoundedRectangleBorder(
-              borderRadius: BorderRadius.vertical(top: Radius.circular(12)),
-            ),
-          ),
-          // 分段按钮的选中态在 M3 里取 secondaryContainer —— 补全配色槽位后
-          // 它变成近白，选中段和底几乎同色。这里显式给一层强调色淡染。
-          segmentedButtonTheme: SegmentedButtonThemeData(
-            style: ButtonStyle(
-              backgroundColor: WidgetStateProperty.resolveWith((states) {
-                if (states.contains(WidgetState.selected)) {
-                  return isDark
-                      ? tones.kaseHi
-                      : tones.accent.withValues(alpha: 0.18);
-                }
-                return Colors.transparent;
-              }),
-              foregroundColor: WidgetStateProperty.resolveWith(
-                (states) => states.contains(WidgetState.selected)
-                    ? tones.fg
-                    : tones.textMuted,
-              ),
-              side: WidgetStatePropertyAll(BorderSide(color: tones.hair)),
-              shape: WidgetStatePropertyAll(
-                RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(ToneLayers.controlRadius),
-                ),
-              ),
-              textStyle: const WidgetStatePropertyAll(
-                TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-              ),
-            ),
-          ),
-          // 筛选芯片同理：选中态原来跟着 secondaryContainer 走。
-          chipTheme: ChipThemeData(
-            backgroundColor: Colors.transparent,
-            selectedColor: isDark
-                ? tones.kaseHi
-                : tones.accent.withValues(alpha: 0.18),
-            secondarySelectedColor: isDark
-                ? tones.kaseHi
-                : tones.accent.withValues(alpha: 0.18),
-            side: BorderSide(color: tones.hair),
-            labelStyle: TextStyle(color: tones.fgSoft),
-            secondaryLabelStyle: TextStyle(
-              color: tones.fg,
-              fontWeight: FontWeight.w600,
-            ),
-            checkmarkColor: tones.accent,
-            showCheckmark: true,
-          ),
-          // M3 默认按钮是全圆角胶囊，和这套直角工业排版不是一路。
-          filledButtonTheme: FilledButtonThemeData(
-            style: FilledButton.styleFrom(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(ToneLayers.controlRadius),
-              ),
-            ),
-          ),
-          outlinedButtonTheme: OutlinedButtonThemeData(
-            style: OutlinedButton.styleFrom(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(ToneLayers.controlRadius),
-              ),
-              side: BorderSide(color: tones.hair),
-            ),
-          ),
-          textButtonTheme: TextButtonThemeData(
-            style: TextButton.styleFrom(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(ToneLayers.controlRadius),
-              ),
-            ),
-          ),
-        );
-
-  if (!Platform.isWindows) return themed;
-  // Windows 默认的 Roboto/Segoe UI 对中文会落到不同的系统回退字体，
-  // 同一段文字里中英混排容易粗细不一致。桌面统一用雅黑系。
-  const fallback = ['Microsoft YaHei', 'Segoe UI', 'Segoe UI Emoji'];
-  return themed.copyWith(
-    textTheme: base.textTheme.apply(
-      fontFamily: 'Microsoft YaHei UI',
-      fontFamilyFallback: fallback,
-    ),
-    primaryTextTheme: base.primaryTextTheme.apply(
-      fontFamily: 'Microsoft YaHei UI',
-      fontFamilyFallback: fallback,
-    ),
-  );
+  void _syncWindowChrome(Brightness brightness, Color captionColor) {
+    if (_chromeBrightness == brightness) return;
+    _chromeBrightness = brightness;
+    // 构建期只记录，帧末再发通道 —— 不在 build 里做平台调用。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      WindowsWindowTheme.applyCaption(brightness, captionColor);
+    });
+  }
 }
 
 /// 开库失败时的兜底界面（版本不对、文件损坏等），带重试。

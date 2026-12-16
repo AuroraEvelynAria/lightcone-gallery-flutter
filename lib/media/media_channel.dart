@@ -2,11 +2,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../data/models.dart';
+import '../data/organize.dart';
 import 'android_media_backend.dart';
 import 'media_backend.dart';
 import 'windows_media_backend.dart';
 
-export 'media_backend.dart' show PickedDirectory;
+export 'media_backend.dart'
+    show PickedDirectory, OrganizeOutcome, OrganizePathMove, OrganizeFailure;
 
 /// 平台媒体门面：调用方只认识这一层，具体实现按平台切换。
 class MediaChannel {
@@ -50,4 +52,16 @@ class MediaChannel {
 
   static Future<bool> revealInExplorer(List<String> paths) =>
       _backend.revealInExplorer(paths);
+
+  static Future<OrganizeOutcome> organizeByArtist({
+    required String root,
+    required String rootRelative,
+    required List<OrganizeMove> moves,
+    String? dbBackupPath,
+  }) => _backend.organizeByArtist(
+    root: root,
+    rootRelative: rootRelative,
+    moves: moves,
+    dbBackupPath: dbBackupPath,
+  );
 }

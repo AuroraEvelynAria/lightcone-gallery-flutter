@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 
 import '../data/models.dart';
+import '../data/tag_groups.dart';
 import '../media/media_channel.dart';
 import '../media/thumbnail_provider.dart';
 import '../pixiv/artist_artworks.dart';
@@ -152,7 +153,11 @@ class _ArtistScreenState extends State<ArtistScreen> {
           onFavoriteChanged: (favorite) {
             if (!mounted) return;
             final at = _rows.indexWhere((r) => r.id == row.id);
-            if (at >= 0) setState(() => _rows[at] = _rows[at].copyWith(favorite: favorite));
+            if (at >= 0) {
+              setState(
+                () => _rows[at] = _rows[at].copyWith(favorite: favorite),
+              );
+            }
           },
         ),
       ),
@@ -181,17 +186,15 @@ class _ArtistScreenState extends State<ArtistScreen> {
     if (back >= 0) {
       setState(() => _rows[back] = _rows[back].copyWith(favorite: !next));
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('这张不在图库里，收藏只对图库图片生效')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('这张不在图库里，收藏只对图库图片生效')));
   }
 
   Future<void> _openUrl(String url) async {
     final ok = await MediaChannel.openUrl(url);
     if (!mounted || ok) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('没有可以打开链接的应用')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('没有可以打开链接的应用')));
   }
 
   Future<void> _openPixiv() =>
@@ -218,9 +221,7 @@ class _ArtistScreenState extends State<ArtistScreen> {
                   )
                 : const Icon(Icons.cloud_sync_outlined),
             tooltip: '刷新线上作品清单',
-            onPressed: _loadingOnline
-                ? null
-                : () => _loadOnline(force: true),
+            onPressed: _loadingOnline ? null : () => _loadOnline(force: true),
           ),
           IconButton(
             icon: const Icon(Icons.open_in_new),
@@ -238,7 +239,8 @@ class _ArtistScreenState extends State<ArtistScreen> {
                     ? preferred
                     : (constraints.maxWidth / 120).round().clamp(2, 6);
                 final media = MediaQuery.of(context);
-                final cellPx = media.size.width * media.devicePixelRatio / columns;
+                final cellPx =
+                    media.size.width * media.devicePixelRatio / columns;
                 final thumbSize = (cellPx * 1.6).round().clamp(320, 1024);
                 return CustomScrollView(
                   controller: _controller,
@@ -247,22 +249,22 @@ class _ArtistScreenState extends State<ArtistScreen> {
                     if (_gapOnly)
                       _gapSliver(context, columns)
                     else
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(8, 8, 8, 24),
-                      sliver: SliverMasonryGrid.count(
-                        crossAxisCount: columns,
-                        mainAxisSpacing: 8,
-                        crossAxisSpacing: 8,
-                        childCount: _rows.length,
-                        itemBuilder: (context, index) => _tile(
-                          context,
-                          _rows[index],
-                          thumbSize,
-                          columns,
-                          cellPx,
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(8, 8, 8, 24),
+                        sliver: SliverMasonryGrid.count(
+                          crossAxisCount: columns,
+                          mainAxisSpacing: 8,
+                          crossAxisSpacing: 8,
+                          childCount: _rows.length,
+                          itemBuilder: (context, index) => _tile(
+                            context,
+                            _rows[index],
+                            thumbSize,
+                            columns,
+                            cellPx,
+                          ),
                         ),
                       ),
-                    ),
                   ],
                 );
               },
@@ -447,34 +449,37 @@ class _ArtistScreenState extends State<ArtistScreen> {
   }
 
   Widget _gapMoreTile(int left) => GestureDetector(
-        onTap: _moreGap,
-        child: AspectRatio(
-          aspectRatio: 0.75,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: Theme.of(context).colorScheme.outlineVariant,
-              ),
-            ),
-            child: Center(
-              child: Text(
-                '还有 $left 个\n点这里继续',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.labelSmall,
-              ),
-            ),
+    onTap: _moreGap,
+    child: AspectRatio(
+      aspectRatio: 0.75,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: Theme.of(context).colorScheme.outlineVariant,
           ),
         ),
-      );
+        child: Center(
+          child: Text(
+            '还有 $left 个\n点这里继续',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.labelSmall,
+          ),
+        ),
+      ),
+    ),
+  );
 
   void _openTag(String tag) {
+    // 同义标签统一按组筛：点一个写法，组内其他写法一起命中。
+    final name = tagCanonicalNameOf(tag) ?? tag;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => FilteredArtworksScreen(
           state: widget.state,
-          title: '#$tag',
-          tags: [tag],
+          title: '#$name',
+          tags: widget.state.repo.expandTagAliases(tag),
+          tagsMatchAny: true,
         ),
       ),
     );

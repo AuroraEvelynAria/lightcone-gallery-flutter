@@ -55,6 +55,10 @@ class Win32Window {
   // Return a RECT representing the bounds of the current client area.
   RECT GetClientArea();
 
+  // Make the caption follow the *app* theme (delivered from Flutter)
+  // instead of the system registry. caption_color is COLORREF (0x00BBGGRR).
+  void SetAppTheme(bool dark, COLORREF caption_color);
+
  protected:
   // Processes and route salient window messages for mouse handling,
   // size change and DPI. Delegates handling of these to member overloads that

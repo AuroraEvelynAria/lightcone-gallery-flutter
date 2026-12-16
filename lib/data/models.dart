@@ -248,6 +248,39 @@ class TagCount {
   final int count;
 }
 
+/// 分类页的一行标签：已归组的显示中文规范名，未归组的就是原标签。
+class TagSummary {
+  TagSummary({
+    required this.name,
+    required this.count,
+    required this.aliases,
+    required this.isGroup,
+  });
+
+  /// 组名（中文优先）或未归组的原标签。
+  final String name;
+
+  /// 去重后的作品数（同一作品多种写法只算一次）。
+  final int count;
+
+  /// 组内实际存在于本库的写法；未归组时只有 [name]。
+  final List<String> aliases;
+
+  final bool isGroup;
+}
+
+/// 搜索命中的标签组。
+class TagGroupHit {
+  TagGroupHit({required this.name, required this.aliases, required this.count});
+
+  final String name;
+
+  /// 组内实际存在于本库的写法（筛选时直接传这一组）。
+  final List<String> aliases;
+
+  final int count;
+}
+
 /// 画师页头部的汇总（一行 SQL 取完，画师页专用）。
 class ArtistProfile {
   ArtistProfile({

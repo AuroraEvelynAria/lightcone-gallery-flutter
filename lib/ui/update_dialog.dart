@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
+import '../media/media_channel.dart';
 import '../update/update_service.dart';
 
 /// 检查更新的完整流程：检查 → 有新版 → 下载 → 拉起系统安装器。
@@ -81,6 +84,15 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       );
       if (!mounted) return;
 
+      // 桌面没有系统安装器：zip 已落到「下载」文件夹，在资源管理器里
+      // 选中它，替换/解压交给用户。
+      if (Platform.isWindows) {
+        await MediaChannel.revealInExplorer([path]);
+        if (!mounted) return;
+        setState(() => _phase = _Phase.done);
+        return;
+      }
+
       if (!await UpdateService.canInstall()) {
         if (!mounted) return;
         setState(() {
@@ -156,8 +168,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
         final info = _info;
         if (info == null) return const SizedBox.shrink();
         final notes = info.notes.trim();
-        final sizeSuffix =
-            info.sizeLabel.isEmpty ? '' : ' · ${info.sizeLabel}';
+        final sizeSuffix = info.sizeLabel.isEmpty ? '' : ' · ${info.sizeLabel}';
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -177,7 +188,9 @@ class _UpdateDialogState extends State<_UpdateDialog> {
             ],
             const SizedBox(height: 12),
             Text(
-              '下载完成后会拉起系统安装器，需要你点一下「安装」。',
+              Platform.isWindows
+                  ? '下载完成后会打开「下载」文件夹，解压新版覆盖旧目录即可。'
+                  : '下载完成后会拉起系统安装器，需要你点一下「安装」。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
@@ -193,16 +206,19 @@ class _UpdateDialogState extends State<_UpdateDialog> {
             LinearProgressIndicator(value: _progress > 0 ? _progress : null),
             const SizedBox(height: 10),
             Text(
-              _progress > 0
-                  ? '${(_progress * 100).round()}%'
-                  : '正在连接…',
+              _progress > 0 ? '${(_progress * 100).round()}%' : '正在连接…',
               style: theme.textTheme.bodySmall,
             ),
           ],
         );
 
       case _Phase.done:
-        return const Text('安装器已经打开，点「安装」即可完成更新。');
+        return Text(
+          Platform.isWindows
+              ? '新版压缩包已在「下载」文件夹里选中：解压后用新目录替换旧版，'
+                    '重新打开应用即可。'
+              : '安装器已经打开，点「安装」即可完成更新。',
+        );
 
       case _Phase.error:
         return Text(_error);

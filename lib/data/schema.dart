@@ -197,6 +197,37 @@ CREATE TABLE IF NOT EXISTS illust_ai (
 )
 ''';
 
+/// 本端私有表：图库条目的**主色调**（Bing 式颜色筛选的数据底座）。
+/// 桌面 schema 没有这一列；没算过/算不出的图不落行 —— 颜色筛选只命中
+/// 已算的行，补算是渐进的，不阻塞任何功能。
+const String kImageColorsTable = '''
+CREATE TABLE IF NOT EXISTS image_colors (
+    image_id    INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
+    argb        INTEGER NOT NULL,
+    bucket      INTEGER NOT NULL,
+    computed_at INTEGER NOT NULL
+)
+''';
+
+const String kImageColorsIndex =
+    'CREATE INDEX IF NOT EXISTS idx_image_colors_bucket ON image_colors(bucket)';
+
+/// 本端私有表：库内标签 → 标签组（中文规范名）。
+///
+/// 组数据在 `tag_groups.dart` 里内置维护；这张表只存「这个实际标签归哪组」，
+/// 由 `Repository.ensureTagGroupMembers()` 懒同步。分类页聚合、筛选展开、
+/// 搜索组入口都查它；桌面 schema 没有这张表，不影响备份/元数据包导入。
+const String kTagGroupMembersTable = '''
+CREATE TABLE IF NOT EXISTS tag_group_members (
+    tag        TEXT PRIMARY KEY,
+    group_name TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+)
+''';
+
+const String kTagGroupMembersIndex =
+    'CREATE INDEX IF NOT EXISTS idx_tag_group_members_group ON tag_group_members(group_name)';
+
 /// 桌面备份里必须存在的表（与 Kotlin 版 BackupImporter 的校验一致）。
 const List<String> kRequiredTables = [
   'libraries',

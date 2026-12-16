@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'db.dart';
 import 'models.dart';
+import 'tag_groups.dart';
 
 /// 数据门面：所有 SQL 都在这里。语义与已在真机验证过的 Kotlin/桌面实现一致。
 class Repository {
@@ -372,6 +373,11 @@ class Repository {
   /// 比按时间往后翻快得多。
   ///
   /// [aiOnly] 传 null 表示不限，true 只看 AI，false 只看非 AI。
+  ///
+  /// Bing 式筛选（[orientation] / [sizeBucket] / [colorBucket]）一律按
+  /// **封面行**判定 —— 卡片看到的就是封面，按封面筛最符合直觉；多页作品
+  /// 里其他页的属性不参与。宽高未知的行（width/height 为 NULL）在方向或
+  /// 分辨率筛选激活时排除；颜色筛选只命中 `image_colors` 里已算出的行。
   Future<List<ImageRow>> imagesPage({
     int? libraryId,
     String? artistUid,
@@ -379,6 +385,9 @@ class Repository {
     int minRating = 0,
     bool? aiOnly,
     int xRestrict = -1,
+    int orientation = 0,
+    int sizeBucket = 0,
+    int colorBucket = -1,
     bool descending = true,
     required int offset,
     required int limit,
@@ -414,6 +423,34 @@ class Repository {
       clauses.add('COALESCE(meta.x_restrict, 0) = ?');
       args.add(xRestrict);
     }
+    // 宽高未知的行不参与方向/分辨率筛选（无法判定，硬塞只会误导）。
+    final hasSize = 'i.width IS NOT NULL AND i.height IS NOT NULL';
+    switch (orientation) {
+      case 1: // 竖
+        clauses.add('$hasSize AND i.height > i.width');
+      case 2: // 横
+        clauses.add('$hasSize AND i.width > i.height');
+      case 3: // 方
+        clauses.add('$hasSize AND i.width = i.height');
+    }
+    // 分辨率档位（封面像素总数）：小 <1MP、中 1~4MP、大 ≥4MP。
+    final px = 'i.width * i.height';
+    switch (sizeBucket) {
+      case 1:
+        clauses.add('$hasSize AND $px < 1000000');
+      case 2:
+        clauses.add('$hasSize AND $px >= 1000000 AND $px < 4000000');
+      case 3:
+        clauses.add('$hasSize AND $px >= 4000000');
+    }
+    final colorJoin = colorBucket >= 0
+        ? 'LEFT JOIN image_colors c ON c.image_id = i.id '
+        : '';
+    if (colorBucket >= 0) {
+      // 没算出颜色的图不出现在颜色筛选结果里（渐进补算的既定语义）。
+      clauses.add('c.bucket = ?');
+      args.add(colorBucket);
+    }
     final where = clauses.isEmpty ? '' : 'WHERE ${clauses.join(' AND ')} ';
     final order = descending ? 'DESC' : 'ASC';
     args.addAll([limit, offset]);
@@ -430,6 +467,7 @@ class Repository {
       ') g ON g.cover_id = i.id '
       'LEFT JOIN media_ids m ON m.path = i.path '
       'LEFT JOIN illust_meta meta ON meta.pid = i.pid '
+      '$colorJoin'
       '$where'
       'ORDER BY g.last_modified $order, i.id $order LIMIT ? OFFSET ?',
       args,
@@ -490,17 +528,34 @@ class Repository {
       args.addAll(kAiTags);
     }
     if (tags.isNotEmpty) {
+      // 同义组内 OR、组间 AND：`Firefly` 与 `ホタル` 是同一组的两种写法，
+      // 不能变成两个 AND 条件（那样几乎永远没有结果）。
+      final groups = tags
+          .map(
+            (tag) =>
+                expandTagAliases(tag)
+                    .where((alias) => alias.trim().isNotEmpty)
+                    .toSet()
+                    .toList(),
+          )
+          .where((group) => group.isNotEmpty)
+          .toList(growable: false);
       if (tagsMatchAny) {
-        // 标签图库的 any 语义：命中任意一个标签即可
-        final placeholders = List.filled(tags.length, '?').join(',');
+        final flat = groups.expand((group) => group).toSet().toList();
+        final placeholders = List.filled(flat.length, '?').join(',');
         clauses.add(
-          'a.pid IN (SELECT pid FROM illust_tags WHERE tag IN ($placeholders))',
+          'a.pid IN (SELECT pid FROM illust_tags '
+          'WHERE lower(tag) IN ($placeholders))',
         );
-        args.addAll(tags);
+        args.addAll(flat.map((tag) => tag.toLowerCase()));
       } else {
-        for (final tag in tags) {
-          clauses.add('a.pid IN (SELECT pid FROM illust_tags WHERE tag = ?)');
-          args.add(tag);
+        for (final group in groups) {
+          final placeholders = List.filled(group.length, '?').join(',');
+          clauses.add(
+            'a.pid IN (SELECT pid FROM illust_tags '
+            'WHERE lower(tag) IN ($placeholders))',
+          );
+          args.addAll(group.map((tag) => tag.toLowerCase()));
         }
       }
     }
@@ -763,6 +818,290 @@ class Repository {
 
   /// 标签维度计数。同样不截断：31k 行 illust_tags 的 GROUP BY 有 idx_illust_tags_tag
   /// 撑着，手机上也只要几十毫秒。
+  // -------------------------------------------------------------- 标签组
+
+  /// 标签 → 组内全部写法（未归组返回自身）。纯内存，不查库。
+  List<String> expandTagAliases(String tag) => tagAliasesOf(tag);
+
+  /// 把库内标签映射到内置标签组（懒同步、幂等）。
+  ///
+  /// 组表版本变了就全量重建；平时只在标签行数/最大 rowid 变化时补增量。
+  /// 未归组的长尾标签不写行，所以它们每次指纹变化都会被重新检查一遍，
+  /// 3.8k 标签的量级可以接受。
+  Future<void> ensureTagGroupMembers() async {
+    final versionRows = await db.query(
+      'settings',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: ['tag_groups_version'],
+    );
+    final storedVersion = versionRows.isEmpty
+        ? null
+        : int.tryParse('${versionRows.first['value']}');
+    final stat = await db.rawQuery(
+      'SELECT COUNT(*) c, COALESCE(MAX(rowid), 0) m FROM illust_tags',
+    );
+    final fingerprint = '${stat.first['c']}-${stat.first['m']}';
+
+    if (storedVersion == kTagGroupsVersion) {
+      final fpRows = await db.query(
+        'settings',
+        columns: ['value'],
+        where: 'key = ?',
+        whereArgs: ['tag_groups_fingerprint'],
+      );
+      if (fpRows.isNotEmpty && fpRows.first['value'] == fingerprint) return;
+    }
+
+    if (storedVersion != kTagGroupsVersion) {
+      await db.transaction((txn) async {
+        await txn.delete('tag_group_members');
+        final tags = await txn.rawQuery('SELECT DISTINCT tag FROM illust_tags');
+        await _writeTagGroupMembers(txn, tags);
+        await _writeTagGroupMeta(txn, fingerprint);
+      });
+      return;
+    }
+
+    final tags = await db.rawQuery(
+      'SELECT DISTINCT it.tag FROM illust_tags it '
+      'LEFT JOIN tag_group_members m ON m.tag = it.tag '
+      'WHERE m.tag IS NULL',
+    );
+    if (tags.isNotEmpty) {
+      await _writeTagGroupMembers(db, tags);
+    }
+    await _writeTagGroupMeta(db, fingerprint);
+  }
+
+  Future<void> _writeTagGroupMembers(
+    DatabaseExecutor executor,
+    List<Map<String, Object?>> tags,
+  ) async {
+    final batch = executor.batch();
+    final now = _now();
+    for (final row in tags) {
+      final tag = (row['tag'] as String?) ?? '';
+      final group = tagGroupNameOf(tag);
+      if (group == null) continue;
+      batch.insert('tag_group_members', {
+        'tag': tag,
+        'group_name': group,
+        'updated_at': now,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<void> _writeTagGroupMeta(
+    DatabaseExecutor executor,
+    String fingerprint,
+  ) async {
+    await executor.insert('settings', {
+      'key': 'tag_groups_version',
+      'value': '$kTagGroupsVersion',
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    await executor.insert('settings', {
+      'key': 'tag_groups_fingerprint',
+      'value': fingerprint,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  /// 分类页的标签行：已归组按组聚合（作品数按 pid 去重），未归组原样。
+  Future<List<TagSummary>> tagSummaries({int? limit}) async {
+    await ensureTagGroupMembers();
+    final groupRows = await db.rawQuery(
+      'SELECT m.group_name AS name, COUNT(DISTINCT it.pid) AS cnt '
+      'FROM tag_group_members m JOIN illust_tags it ON it.tag = m.tag '
+      'GROUP BY m.group_name',
+    );
+    final looseRows = await db.rawQuery(
+      'SELECT it.tag AS name, COUNT(DISTINCT it.pid) AS cnt '
+      'FROM illust_tags it '
+      'LEFT JOIN tag_group_members m ON m.tag = it.tag '
+      'WHERE m.tag IS NULL GROUP BY it.tag',
+    );
+    final memberRows = await db.query(
+      'tag_group_members',
+      columns: ['tag', 'group_name'],
+    );
+    final byGroup = <String, List<String>>{};
+    for (final row in memberRows) {
+      final name = row['group_name'] as String? ?? '';
+      byGroup
+          .putIfAbsent(name, () => <String>[])
+          .add(row['tag'] as String? ?? '');
+    }
+
+    final summaries = <TagSummary>[];
+    for (final row in groupRows) {
+      final name = row['name'] as String? ?? '';
+      final aliases = dedupeTagAliases(byGroup[name] ?? <String>[name]);
+      summaries.add(
+        TagSummary(
+          name: name,
+          count: (row['cnt'] as int?) ?? 0,
+          aliases: aliases,
+          isGroup: true,
+        ),
+      );
+    }
+    for (final row in looseRows) {
+      final name = row['name'] as String? ?? '';
+      summaries.add(
+        TagSummary(
+          name: name,
+          count: (row['cnt'] as int?) ?? 0,
+          aliases: <String>[name],
+          isGroup: false,
+        ),
+      );
+    }
+    summaries.sort((a, b) {
+      final byCount = b.count.compareTo(a.count);
+      return byCount != 0 ? byCount : a.name.compareTo(b.name);
+    });
+    if (limit != null && summaries.length > limit) {
+      return summaries.sublist(0, limit);
+    }
+    return summaries;
+  }
+
+  /// 搜索框输入任一写法（中文/日文/英文）→ 命中的标签组。
+  Future<List<TagGroupHit>> searchTagGroups(
+    String query, {
+    int limit = 3,
+  }) async {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return const [];
+    await ensureTagGroupMembers();
+    final matched = kTagGroups
+        .where(
+          (group) =>
+              group.name.toLowerCase().contains(q) ||
+              group.aliases.any((alias) => alias.toLowerCase().contains(q)),
+        )
+        .take(20)
+        .toList(growable: false);
+    if (matched.isEmpty) return const [];
+
+    final names = matched.map((group) => group.name).toList(growable: false);
+    final placeholders = List.filled(names.length, '?').join(',');
+    final countRows = await db.rawQuery(
+      'SELECT m.group_name AS name, COUNT(DISTINCT it.pid) AS cnt '
+      'FROM tag_group_members m JOIN illust_tags it ON it.tag = m.tag '
+      'WHERE m.group_name IN ($placeholders) '
+      'GROUP BY m.group_name',
+      names,
+    );
+    final countByName = <String, int>{
+      for (final row in countRows)
+        (row['name'] as String? ?? ''): (row['cnt'] as int?) ?? 0,
+    };
+    final memberRows = await db.query(
+      'tag_group_members',
+      columns: ['tag', 'group_name'],
+      where: 'group_name IN ($placeholders)',
+      whereArgs: names,
+    );
+    final aliasesByName = <String, List<String>>{};
+    for (final row in memberRows) {
+      final name = row['group_name'] as String? ?? '';
+      aliasesByName
+          .putIfAbsent(name, () => <String>[])
+          .add(row['tag'] as String? ?? '');
+    }
+
+    final hits = <TagGroupHit>[];
+    for (final group in matched) {
+      final count = countByName[group.name] ?? 0;
+      final aliases = aliasesByName[group.name] ?? const <String>[];
+      if (count == 0 || aliases.isEmpty) continue;
+      hits.add(
+        TagGroupHit(
+          name: group.name,
+          aliases: dedupeTagAliases(aliases),
+          count: count,
+        ),
+      );
+    }
+    hits.sort((a, b) => b.count.compareTo(a.count));
+    return hits.take(limit).toList(growable: false);
+  }
+
+  // ------------------------------------------------------ 按画师整理目录
+
+  /// 批量取 PID 的画师名 / UID（整理目录用；缺行或空字段返回 null）。
+  Future<Map<String, ({String? name, String? uid})>> artistRefsForPids(
+    Iterable<String> pids,
+  ) async {
+    final wanted = pids.where((p) => p.trim().isNotEmpty).toSet().toList();
+    if (wanted.isEmpty) return const {};
+    final result = <String, ({String? name, String? uid})>{};
+    for (var start = 0; start < wanted.length; start += 500) {
+      final chunk = wanted.sublist(
+        start,
+        (start + 500).clamp(0, wanted.length),
+      );
+      final placeholders = List.filled(chunk.length, '?').join(',');
+      final rows = await db.rawQuery(
+        'SELECT pid, artist_name, artist_uid FROM illust_meta '
+        'WHERE pid IN ($placeholders)',
+        chunk,
+      );
+      for (final row in rows) {
+        final pid = (row['pid'] as String?) ?? '';
+        if (pid.isEmpty) continue;
+        final name = (row['artist_name'] as String?)?.trim();
+        final uid = (row['artist_uid'] as String?)?.trim();
+        result[pid] = (
+          name: (name == null || name.isEmpty) ? null : name,
+          uid: (uid == null || uid.isEmpty) ? null : uid,
+        );
+      }
+    }
+    return result;
+  }
+
+  /// 文件移动后同步数据库里的三条路径（images / artworks / media_ids）。
+  ///
+  /// 必须在移动成功后立刻调用：下一次扫描按 path 对账，旧路径行会被当成
+  /// 新文件删掉，挂在 images 行上的收藏/评分就丢了。
+  Future<int> applyMovedPaths(List<({String from, String to})> moves) async {
+    if (moves.isEmpty) return 0;
+    var changed = 0;
+    await db.transaction((txn) async {
+      for (final move in moves) {
+        if (move.from.isEmpty || move.to.isEmpty || move.from == move.to) {
+          continue;
+        }
+        // 目标已有图片行（极端冲突）：跳过，保底不动它。
+        final conflict = await txn.query(
+          'images',
+          columns: ['id'],
+          where: 'path = ?',
+          whereArgs: [move.to],
+          limit: 1,
+        );
+        if (conflict.isNotEmpty) continue;
+        changed += await txn.rawUpdate(
+          'UPDATE images SET path = ? WHERE path = ?',
+          [move.to, move.from],
+        );
+        await txn.rawUpdate(
+          'UPDATE artworks SET original_path = ? WHERE original_path = ?',
+          [move.to, move.from],
+        );
+        // media_ids 以 path 为主键：OR REPLACE 能处理极少见的旧残留冲突。
+        await txn.rawUpdate(
+          'UPDATE OR REPLACE media_ids SET path = ? WHERE path = ?',
+          [move.to, move.from],
+        );
+      }
+    });
+    return changed;
+  }
+
   Future<List<TagCount>> tagCounts({int? limit}) async {
     final rows = await db.rawQuery(
       'SELECT tag, COUNT(*) AS cnt FROM illust_tags GROUP BY tag ORDER BY cnt DESC'

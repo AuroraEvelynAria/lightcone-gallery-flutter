@@ -131,6 +131,15 @@ class _ViewerScreenState extends State<ViewerScreen>
     _zoomAnimation.forward(from: 0);
   }
 
+  /// 一键设为主屏壁纸。桌面走 SystemParametersInfoW，手机走 MediaStore。
+  Future<void> _quickWallpaper() async {
+    final item = widget.items[_index];
+    final ok = await MediaChannel.setWallpaper(item.path, target: 'home');
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(ok ? '已设为壁纸' : '设置壁纸失败')));
+  }
+
   Future<void> _share({bool asFile = false}) async {
     final item = widget.items[_index];
     final ok = await MediaChannel.shareImages(
@@ -138,7 +147,16 @@ class _ViewerScreenState extends State<ViewerScreen>
       text: item.title,
       asFile: asFile,
     );
-    if (!mounted || ok) return;
+    if (!mounted) return;
+    if (ok) {
+      // 手机弹分享面板本身就是反馈；桌面复制进剪贴板是静默操作，要说一声。
+      if (Platform.isWindows) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('已复制图片文件，可粘贴到聊天窗口或文件夹')));
+      }
+      return;
+    }
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('分享失败：没有可用的应用或文件不存在')));
   }
@@ -249,13 +267,20 @@ class _ViewerScreenState extends State<ViewerScreen>
             backgroundColor: Colors.black45,
             foregroundColor: Colors.white,
             actions: [
+              // 一键壁纸：细分选项（锁屏/双屏）仍在溢出菜单里，但最常用的
+              // 「设为主屏壁纸」不该埋两层。桌面原本没有壁纸能力，现在有。
+              IconButton(
+                icon: const Icon(Icons.wallpaper_outlined),
+                tooltip: '设为壁纸（主屏）',
+                onPressed: _quickWallpaper,
+              ),
+              // 桌面把分享做成「复制文件到剪贴板」；资源管理器定位收进
+              // 溢出菜单（没有它常用）。
               if (Platform.isWindows)
                 IconButton(
-                  icon: const Icon(Icons.folder_open_outlined),
-                  tooltip: '在资源管理器中显示',
-                  onPressed: () => MediaChannel.revealInExplorer([
-                    widget.items[_index].path,
-                  ]),
+                  icon: const Icon(Icons.content_copy_outlined),
+                  tooltip: '复制图片到剪贴板',
+                  onPressed: _share,
                 )
               else
                 IconButton(

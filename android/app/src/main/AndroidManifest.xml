@@ -16,6 +16,10 @@
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round">
+        <!-- 不开 enableOnBackInvokedCallback：predictive back 会把返回拆成
+             「箭头预览 → 系统确认 → 完成动画」三条通道，与检视器自己的
+             200ms 退出动画混用，观感不一致（主人实测）。关掉后所有返回
+             统一走 Flutter 的退出动画。 -->
         <activity
             android:name=".MainActivity"
             android:exported="true"

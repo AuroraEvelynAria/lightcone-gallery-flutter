@@ -5,12 +5,14 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../data/models.dart';
+import '../data/tag_groups.dart';
 import '../media/media_channel.dart';
 import '../state/app_state.dart';
 import 'artist_avatar_view.dart';
 import 'artist_screen.dart';
 import 'filtered_artworks_screen.dart';
 import 'page_stage.dart';
+import 'tag_chip.dart';
 import 'viewer_screen.dart';
 
 /// 作品详情页：pixez 的信息层级 —— 大图（可翻页）→ 标题 → 画师 → PID/页数/日期
@@ -158,7 +160,8 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen> {
         .showSnackBar(const SnackBar(content: Text('没有可以打开链接的应用')));
   }
 
-  /// 分享整个作品：多页会一次带上（ACTION_SEND_MULTIPLE）。
+  /// 分享整个作品：手机走 ACTION_SEND_MULTIPLE；桌面把每一页的
+  /// 原图文件复制进剪贴板（CF_HDROP），可直接粘贴。
   Future<void> _shareAll(ArtworkDetail detail, {bool asFile = false}) async {
     final paths = detail.pages
         .map((page) => page.originalPath)
@@ -168,7 +171,15 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen> {
       text: detail.displayTitle,
       asFile: asFile,
     );
-    if (!mounted || ok) return;
+    if (!mounted) return;
+    if (ok) {
+      if (Platform.isWindows) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已复制 ${paths.length} 个图片文件，可粘贴到聊天窗口或文件夹')),
+        );
+      }
+      return;
+    }
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('分享失败：没有可用的应用或文件不存在')));
   }
@@ -261,7 +272,7 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen> {
     // 桌面用普通不透明顶栏：沉浸式（图片顶到状态栏、图标浮在图上）是手机
     // 竖屏的做法，桌面没有状态栏要避让，标题也该常驻在顶栏上。
     final desktop = Platform.isWindows;
-    return Scaffold(
+    final page = Scaffold(
       extendBodyBehindAppBar: !desktop,
       appBar: AppBar(
         backgroundColor: desktop ? null : Colors.transparent,
@@ -280,19 +291,19 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen> {
             : null,
         actions: [
           if (detail != null && detail.pages.isNotEmpty) ...[
-            if (!Platform.isWindows)
+            // 桌面把「分享」做成复制文件到剪贴板（CF_HDROP），
+            // 资源管理器定位留在溢出菜单里。
+            if (Platform.isWindows)
+              IconButton(
+                icon: const Icon(Icons.content_copy_outlined),
+                tooltip: '复制全部页面到剪贴板',
+                onPressed: () => _shareAll(detail),
+              )
+            else
               IconButton(
                 icon: const Icon(Icons.share_outlined),
                 tooltip: '分享',
                 onPressed: () => _shareAll(detail),
-              ),
-            if (Platform.isWindows)
-              IconButton(
-                icon: const Icon(Icons.folder_open_outlined),
-                tooltip: '在资源管理器中显示',
-                onPressed: () => MediaChannel.revealInExplorer(
-                  detail.pages.map((page) => page.originalPath).toList(),
-                ),
               ),
             PopupMenuButton<String>(
               onSelected: (value) {
@@ -445,6 +456,17 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen> {
               ),
             ),
     );
+    // 桌面详情页没有物理返回键，Esc 直接退回 —— 与检视器同一个习惯；
+    // 手机端靠系统返回手势，不掺和。
+    return desktop
+        ? CallbackShortcuts(
+            bindings: {
+              const SingleActivator(LogicalKeyboardKey.escape): () =>
+                  Navigator.of(context).maybePop(),
+            },
+            child: Focus(autofocus: true, child: page),
+          )
+        : page;
   }
 
   static const _stripGap = 2.0;
@@ -639,15 +661,18 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen> {
                     onPressed: _openAiFiltered,
                   ),
                 for (final tag in tags)
-                  ActionChip(
-                    label: Text(tag),
+                  TagChip(
+                    tag: tag,
                     onPressed: () {
+                      // 同义标签统一按组筛：点 Firefly 也能看到 ホタル 的作品。
+                      final name = tagCanonicalNameOf(tag) ?? tag;
                       Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => FilteredArtworksScreen(
                             state: widget.state,
-                            title: '#$tag',
-                            tags: [tag],
+                            title: '#$name',
+                            tags: widget.state.repo.expandTagAliases(tag),
+                            tagsMatchAny: true,
                           ),
                         ),
                       );

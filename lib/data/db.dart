@@ -35,12 +35,20 @@ class LightConeDb {
         }
         batch.execute(kMediaIdsTable);
         batch.execute(kIllustAiTable);
+        batch.execute(kImageColorsTable);
+        batch.execute(kImageColorsIndex);
+        batch.execute(kTagGroupMembersTable);
+        batch.execute(kTagGroupMembersIndex);
         await batch.commit(noResult: true);
       },
       onOpen: (db) async {
         // 导入的桌面库没有私有表：每次打开补建（幂等）
         await db.execute(kMediaIdsTable);
         await db.execute(kIllustAiTable);
+        await db.execute(kImageColorsTable);
+        await db.execute(kImageColorsIndex);
+        await db.execute(kTagGroupMembersTable);
+        await db.execute(kTagGroupMembersIndex);
         // 桌面端同款：WAL 下两个连接短暂并发时不至于立刻报 database is locked
         await db.execute('PRAGMA busy_timeout = 5000');
         // 老版本 Flutter 库把 tag_galleries 建成了少列版本却标 user_version=12；

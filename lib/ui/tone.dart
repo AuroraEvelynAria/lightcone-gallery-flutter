@@ -513,7 +513,16 @@ ToneSet softenTones(ToneSet t, Brightness brightness) {
 ///
 /// 映射是个取舍：Material 的层级比这套令牌少，case 与 caseHi 只能各挑一个
 /// 位置安放；outlineVariant 收线-faint、outline 收线-dim。
+///
+/// `secondaryContainer` 特意给强调色往面板色上淡染一层的「着色面」，
+/// 而不是近白的 kaseHi：M3 的分段按钮、筛选芯片、底部导航选中胶囊全都
+/// 取这个槽位，映射成着色面之后这些组件的选中态不覆盖组件主题也看得见，
+/// 形制就能放心交给 M3 默认。
 ColorScheme colorSchemeFromTones(ToneSet t, Brightness brightness) {
+  final accentTint = Color.alphaBlend(
+    t.accent.withValues(alpha: brightness == Brightness.dark ? 0.28 : 0.16),
+    brightness == Brightness.dark ? t.kaseHi : t.panelHi,
+  );
   return ColorScheme(
     brightness: brightness,
     primary: t.accent,
@@ -525,7 +534,7 @@ ColorScheme colorSchemeFromTones(ToneSet t, Brightness brightness) {
     // 这几个原来没给，M3 会退回一组和这套配色无关的推导色：
     // 底部导航选中图标取 onSecondaryContainer，缺它时落到 onSecondary
     // （= 背景色），浅色主题下就是「白图标压在近白胶囊上」，看不见。
-    secondaryContainer: t.kaseHi,
+    secondaryContainer: accentTint,
     onSecondaryContainer: t.fg,
     tertiary: t.accent,
     onTertiary: t.onAccent,

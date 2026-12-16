@@ -11,6 +11,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
@@ -23,6 +24,8 @@ import androidx.core.content.FileProvider
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
@@ -45,6 +48,7 @@ class MediaStoreChannel(
         private const val REQUEST_PICK = 42
         private const val REQUEST_PICK_DIR = 43
         private const val REQUEST_CREATE = 44
+        private const val REQUEST_ORGANIZE = 45
     }
 
     private val channel = MethodChannel(messenger, CHANNEL)
@@ -56,6 +60,7 @@ class MediaStoreChannel(
     private var pendingPickDir: MethodChannel.Result? = null
     private var pendingCreate: MethodChannel.Result? = null
     private var pendingCreateSource: String? = null
+    private var pendingOrganize: PendingOrganize? = null
 
     fun attach() {
         channel.setMethodCallHandler(this)
@@ -98,6 +103,7 @@ class MediaStoreChannel(
             "shareImages" -> shareImages(call, result)
             "saveToGallery" -> saveToGallery(call, result)
             "setWallpaper" -> setWallpaper(call, result)
+            "organizeByArtist" -> organizeByArtist(call, result)
             else -> result.notImplemented()
         }
     }
@@ -191,6 +197,28 @@ class MediaStoreChannel(
     }
 
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQUEST_ORGANIZE) {
+            val state = pendingOrganize ?: return
+            pendingOrganize = null
+            if (resultCode != Activity.RESULT_OK) {
+                state.result.success(
+                    mapOf(
+                        "ok" to false,
+                        "cancelled" to true,
+                        "dbBackup" to state.dbBackup,
+                    ),
+                )
+                return
+            }
+            io.execute {
+                val outcome = runCatching { performOrganizeMoves(state) }
+                main.post {
+                    outcome.onSuccess { state.result.success(it) }
+                        .onFailure { state.result.error("organize", it.message ?: "移动失败", null) }
+                }
+            }
+            return
+        }
         if (requestCode == REQUEST_CREATE) {
             val result = pendingCreate ?: return
             val source = pendingCreateSource
@@ -455,4 +483,203 @@ class MediaStoreChannel(
             out.toByteArray()
         }
     }
+
+    // ------------------------------------------------------------ 按画师整理
+
+    private data class PendingOrganize(
+        val result: MethodChannel.Result,
+        val rootRelative: String,
+        val moves: List<Map<String, Any?>>,
+        val uris: List<Uri>,
+        val dbBackup: String?,
+        val manifestName: String,
+    )
+
+    /**
+     * 按画师整理目录：把根目录顶层散文件移进画师子目录。
+     *
+     * 移动 = MediaStore 改 RELATIVE_PATH（同一存储卷原地移动，文件名不变）。
+     * pixez 创建的文件不属于本应用，Android 11+ 需用 createWriteRequest 让
+     * 用户点一次系统「允许修改」；授权结果回到 onActivityResult 后继续。
+     * 移动前把数据库 + 回滚清单写到「下载」，失败可回退。
+     */
+    private fun organizeByArtist(call: MethodCall, result: MethodChannel.Result) {
+        if (pendingOrganize != null) {
+            result.error("organize", "已有整理在进行", null)
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            result.success(mapOf("ok" to false, "unsupported" to true, "error" to "需要 Android 11+"))
+            return
+        }
+        val rootRelative = call.argument<String>("rootRelative")?.trim('/') ?: ""
+        val rawMoves = call.argument<List<*>>("moves") ?: emptyList<Any>()
+        val dbPath = call.argument<String>("dbPath")
+        val moves = rawMoves.mapNotNull { item ->
+            val m = item as? Map<*, *> ?: return@mapNotNull null
+            val id = (m["id"] as? Number)?.toLong() ?: return@mapNotNull null
+            val name = m["name"] as? String ?: return@mapNotNull null
+            val folder = m["folder"] as? String ?: return@mapNotNull null
+            if (id <= 0L || name.isEmpty() || folder.isEmpty()) return@mapNotNull null
+            mapOf("id" to id, "name" to name, "folder" to folder)
+        }
+        if (rootRelative.isEmpty() || moves.isEmpty()) {
+            result.success(mapOf("ok" to false, "error" to "没有待整理的参数"))
+            return
+        }
+        io.execute {
+            val prepared = runCatching {
+                val uris = moves.map { move ->
+                    ContentUris.withAppendedId(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        move["id"] as Long,
+                    )
+                }
+                val backup = dbPath?.let { backupDbToDownloads(it) }
+                val pi = MediaStore.createWriteRequest(activity.contentResolver, uris)
+                Pair(Pair(uris, backup), pi)
+            }
+            prepared.onFailure { e ->
+                main.post { result.error("organize", e.message ?: "整理准备失败", null) }
+            }
+            prepared.onSuccess { data ->
+                val (ub, pi) = data
+                val (uris, backup) = ub
+                main.post {
+                    pendingOrganize = PendingOrganize(
+                        result = result,
+                        rootRelative = rootRelative,
+                        moves = moves,
+                        uris = uris,
+                        dbBackup = backup,
+                        manifestName = "lightcone-organize-${System.currentTimeMillis()}.json",
+                    )
+                    try {
+                        @Suppress("DEPRECATION")
+                        activity.startIntentSenderForResult(
+                            pi.intentSender,
+                            REQUEST_ORGANIZE,
+                            null,
+                            0,
+                            0,
+                            0,
+                        )
+                    } catch (e: Exception) {
+                        pendingOrganize = null
+                        result.error("organize", e.message ?: "无法弹出写入授权", null)
+                    }
+                }
+            }
+        }
+    }
+
+    /** 授权通过后逐个改 RELATIVE_PATH；结果写回滚清单，返回成功/失败。 */
+    private fun performOrganizeMoves(state: PendingOrganize): Map<String, Any?> {
+        val resolver = activity.contentResolver
+        val basePath = Environment.getExternalStorageDirectory().absolutePath
+        val moved = ArrayList<Map<String, Any?>>()
+        val failed = ArrayList<Map<String, Any?>>()
+        val manifestMoves = ArrayList<Map<String, Any?>>()
+        for (move in state.moves) {
+            val id = move["id"] as Long
+            val name = move["name"] as String
+            val folder = move["folder"] as String
+            val fromRel = "${state.rootRelative}/$name"
+            val toRel = "${state.rootRelative}/$folder/$name"
+            val newRelDir = "${state.rootRelative}/$folder/"
+            try {
+                val exists = resolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Images.Media._ID),
+                    "${MediaStore.Images.Media.RELATIVE_PATH} = ? AND ${MediaStore.Images.Media.DISPLAY_NAME} = ?",
+                    arrayOf(newRelDir, name),
+                    null,
+                )?.use { it.moveToFirst() } ?: false
+                if (exists) throw IllegalStateException("目标目录已有同名文件")
+                val uri = ContentUris.withAppendedId(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    id,
+                )
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, newRelDir)
+                }
+                val updated = resolver.update(uri, values, null, null)
+                if (updated <= 0) throw IllegalStateException("MediaStore 未更新记录")
+                moved.add(
+                    mapOf(
+                        "id" to id,
+                        "name" to name,
+                        "fromPath" to "$basePath/$fromRel",
+                        "toPath" to "$basePath/$toRel",
+                    ),
+                )
+                manifestMoves.add(
+                    mapOf(
+                        "id" to id,
+                        "name" to name,
+                        "folder" to folder,
+                        "fromRelative" to fromRel,
+                        "toRelative" to toRel,
+                        "ok" to true,
+                    ),
+                )
+            } catch (e: Exception) {
+                failed.add(
+                    mapOf(
+                        "id" to id,
+                        "name" to name,
+                        "reason" to (e.message ?: e.javaClass.simpleName),
+                    ),
+                )
+                manifestMoves.add(
+                    mapOf(
+                        "id" to id,
+                        "name" to name,
+                        "folder" to folder,
+                        "fromRelative" to fromRel,
+                        "toRelative" to toRel,
+                        "ok" to false,
+                        "error" to (e.message ?: ""),
+                    ),
+                )
+            }
+        }
+        val manifestPath = runCatching {
+            val json = JSONObject().apply {
+                put("createdAt", System.currentTimeMillis())
+                put("root", state.rootRelative)
+                put("dbBackup", state.dbBackup)
+                put("moves", JSONArray(manifestMoves))
+            }
+            writeToDownloads(state.manifestName, json.toString().toByteArray(Charsets.UTF_8))
+        }.getOrNull()
+        return mapOf(
+            "ok" to failed.isEmpty(),
+            "moved" to moved,
+            "failed" to failed,
+            "dbBackup" to state.dbBackup,
+            "manifest" to manifestPath,
+        )
+    }
+
+    /** 备份数据库到「下载」（MediaStore.Downloads 自建文件不需要存储权限）。 */
+    private fun backupDbToDownloads(dbPath: String): String? = runCatching {
+        val source = File(dbPath)
+        if (!source.exists()) return null
+        val name = "lightcone-organize-backup-${System.currentTimeMillis()}.db"
+        writeToDownloads(name, source.readBytes())
+    }.getOrNull()
+
+    private fun writeToDownloads(name: String, bytes: ByteArray): String? = runCatching {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val resolver = activity.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+            put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/")
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+        resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("无法写入下载目录")
+        "/storage/emulated/0/${Environment.DIRECTORY_DOWNLOADS}/$name"
+    }.getOrNull()
 }

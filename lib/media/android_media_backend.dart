@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 import '../data/models.dart';
+import '../data/organize.dart';
 import 'media_backend.dart';
 
 /// Android：沿用 `MediaStoreChannel.kt` 的 MethodChannel 实现。
@@ -130,4 +131,73 @@ class AndroidMediaBackend implements MediaBackend {
 
   @override
   Future<bool> revealInExplorer(List<String> paths) async => false;
+
+  @override
+  Future<OrganizeOutcome> organizeByArtist({
+    required String root,
+    required String rootRelative,
+    required List<OrganizeMove> moves,
+    String? dbBackupPath,
+  }) async {
+    if (moves.isEmpty) return OrganizeOutcome(ok: true);
+    try {
+      final raw = await _channel.invokeMethod<Map>('organizeByArtist', {
+        'root': root,
+        'rootRelative': rootRelative,
+        'moves': [
+          for (final move in moves)
+            {'id': move.mediaId, 'name': move.name, 'folder': move.folder},
+        ],
+        'dbPath': dbBackupPath,
+      });
+      if (raw == null) return OrganizeOutcome(ok: false, unsupported: true);
+      final map = raw.cast<String, Object?>();
+
+      final moved = <OrganizePathMove>[];
+      final rawMoved = map['moved'];
+      if (rawMoved is List) {
+        for (final item in rawMoved) {
+          if (item is! Map) continue;
+          final m = item.cast<String, Object?>();
+          moved.add(
+            OrganizePathMove(
+              id: (m['id'] as num?)?.toInt() ?? 0,
+              name: '${m['name'] ?? ''}',
+              fromPath: '${m['fromPath'] ?? ''}',
+              toPath: '${m['toPath'] ?? ''}',
+            ),
+          );
+        }
+      }
+      final failed = <OrganizeFailure>[];
+      final rawFailed = map['failed'];
+      if (rawFailed is List) {
+        for (final item in rawFailed) {
+          if (item is! Map) continue;
+          final m = item.cast<String, Object?>();
+          failed.add(
+            OrganizeFailure(
+              id: (m['id'] as num?)?.toInt() ?? 0,
+              name: '${m['name'] ?? ''}',
+              reason: '${m['reason'] ?? '失败'}',
+            ),
+          );
+        }
+      }
+      return OrganizeOutcome(
+        ok: map['ok'] == true,
+        cancelled: map['cancelled'] == true,
+        unsupported: map['unsupported'] == true,
+        error: map['error'] as String?,
+        moved: moved,
+        failed: failed,
+        dbBackup: map['dbBackup'] as String?,
+        manifest: map['manifest'] as String?,
+      );
+    } on PlatformException catch (e) {
+      return OrganizeOutcome(ok: false, error: e.message ?? '整理失败');
+    } catch (e) {
+      return OrganizeOutcome(ok: false, error: '$e');
+    }
+  }
 }

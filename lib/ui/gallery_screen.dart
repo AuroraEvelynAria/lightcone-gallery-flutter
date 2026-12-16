@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 
+import '../data/color_bucket.dart';
 import '../data/models.dart';
 import '../media/thumbnail_provider.dart';
 import '../state/app_settings.dart';
@@ -37,6 +40,18 @@ class _GalleryScreenState extends State<GalleryScreen> {
   String? _artistUid;
   String? _artistName;
   int _lastVersion = 0;
+
+  /// Bing 式筛选：方向（0 任意 / 1 竖 / 2 横 / 3 方）、分辨率档（0 任意 /
+  /// 1 小 / 2 中 / 3 大）、主色调桶（-1 任意，其余见 ColorBucket）。
+  int _orientation = 0;
+  int _sizeBucket = 0;
+  int _colorBucket = -1;
+
+  _GalleryFilter get _filter => _GalleryFilter(
+    orientation: _orientation,
+    sizeBucket: _sizeBucket,
+    colorBucket: _colorBucket,
+  );
 
   @override
   void initState() {
@@ -127,6 +142,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
       aiOnly: _aiOnly,
       xRestrict: _hideR18 ? 0 : -1,
       artistUid: _artistUid,
+      orientation: _orientation,
+      sizeBucket: _sizeBucket,
+      colorBucket: _colorBucket,
       descending: _descending,
       offset: _rows.length,
       limit: _pageSize,
@@ -188,6 +206,43 @@ class _GalleryScreenState extends State<GalleryScreen> {
     return parseArtist(row.path)?.$2 ?? '未分类';
   }
 
+  /// 打开 Bing 式筛选面板。桌面用居中对话框（宽窗口里从底部弹 sheet
+  /// 是手机控件），移动端保持拖柄 bottom sheet；两种呈现共用同一份内容件。
+  Future<void> _openFilterPanel() async {
+    final result = Platform.isWindows
+        ? await showDialog<_GalleryFilter>(
+            context: context,
+            builder: (context) => Dialog(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+                  child: _GalleryFilterPanel(initial: _filter),
+                ),
+              ),
+            ),
+          )
+        : await showModalBottomSheet<_GalleryFilter>(
+            context: context,
+            showDragHandle: true,
+            isScrollControlled: true,
+            builder: (context) => Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(context).bottom,
+              ),
+              child: _GalleryFilterPanel(initial: _filter),
+            ),
+          );
+    if (result == null || !mounted) return;
+    if (result == _filter) return;
+    setState(() {
+      _orientation = result.orientation;
+      _sizeBucket = result.sizeBucket;
+      _colorBucket = result.colorBucket;
+    });
+    _reload();
+  }
+
   Future<void> _toggleFavorite(int index) async {
     final row = _rows[index];
     final next = !row.isFavorite;
@@ -229,6 +284,21 @@ class _GalleryScreenState extends State<GalleryScreen> {
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
+                      // Bing 式筛选的入口：方向 / 分辨率 / 主色调都在面板里。
+                      // 有激活条件时 chip 直接显示摘要，一眼知道现在筛着什么。
+                      FilterChip(
+                        avatar: Icon(
+                          Icons.tune,
+                          size: 18,
+                          color: _filter.isActive
+                              ? Theme.of(context).colorScheme.primary
+                              : null,
+                        ),
+                        label: Text(_filter.summary.isEmpty ? '筛选' : _filter.summary),
+                        selected: _filter.isActive,
+                        onSelected: (_) => _openFilterPanel(),
+                      ),
+                      const SizedBox(width: 8),
                       FilterChip(
                         label: const Text('收藏'),
                         selected: _favoriteOnly,
@@ -368,6 +438,207 @@ class _GalleryScreenState extends State<GalleryScreen> {
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 一次筛选面板的取值集合。全默认值 = 无筛选。
+class _GalleryFilter {
+  const _GalleryFilter({
+    this.orientation = 0,
+    this.sizeBucket = 0,
+    this.colorBucket = -1,
+  });
+
+  final int orientation;
+  final int sizeBucket;
+  final int colorBucket;
+
+  bool get isActive =>
+      orientation != 0 || sizeBucket != 0 || colorBucket >= 0;
+
+  /// chip 上的摘要（「横图 · 蓝」）；无激活条件时为空串。
+  String get summary {
+    final parts = <String>[];
+    switch (orientation) {
+      case 1:
+        parts.add('竖图');
+      case 2:
+        parts.add('横图');
+      case 3:
+        parts.add('方图');
+    }
+    switch (sizeBucket) {
+      case 1:
+        parts.add('小图');
+      case 2:
+        parts.add('中图');
+      case 3:
+        parts.add('大图');
+    }
+    for (final bucket in kColorBuckets) {
+      if (bucket.id == colorBucket) parts.add(bucket.label);
+    }
+    return parts.join(' · ');
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is _GalleryFilter &&
+      other.orientation == orientation &&
+      other.sizeBucket == sizeBucket &&
+      other.colorBucket == colorBucket;
+
+  @override
+  int get hashCode => Object.hash(orientation, sizeBucket, colorBucket);
+}
+
+/// 筛选面板的**内容件**（呈现形式由调用方决定：桌面 Dialog / 移动 sheet）。
+///
+/// 面板内部持一份草稿，点「完成」才回传 —— 弹层后面看不见实时变化，
+/// 逐项立即生效反而让人困惑。
+class _GalleryFilterPanel extends StatefulWidget {
+  const _GalleryFilterPanel({required this.initial});
+
+  final _GalleryFilter initial;
+
+  @override
+  State<_GalleryFilterPanel> createState() => _GalleryFilterPanelState();
+}
+
+class _GalleryFilterPanelState extends State<_GalleryFilterPanel> {
+  late _GalleryFilter _draft = widget.initial;
+
+  void _done() => Navigator.of(context).pop(_draft);
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('筛选', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 12),
+        Text('方向', style: Theme.of(context).textTheme.labelMedium),
+        const SizedBox(height: 6),
+        SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 0, label: Text('全部')),
+            ButtonSegment(value: 2, label: Text('横')),
+            ButtonSegment(value: 1, label: Text('竖')),
+            ButtonSegment(value: 3, label: Text('方')),
+          ],
+          selected: {_draft.orientation},
+          onSelectionChanged: (selection) => setState(
+            () => _draft = _GalleryFilter(
+              orientation: selection.first,
+              sizeBucket: _draft.sizeBucket,
+              colorBucket: _draft.colorBucket,
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Text('大小', style: Theme.of(context).textTheme.labelMedium),
+        const SizedBox(height: 6),
+        SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 0, label: Text('全部')),
+            ButtonSegment(value: 1, label: Text('小')),
+            ButtonSegment(value: 2, label: Text('中')),
+            ButtonSegment(value: 3, label: Text('大')),
+          ],
+          selected: {_draft.sizeBucket},
+          onSelectionChanged: (selection) => setState(
+            () => _draft = _GalleryFilter(
+              orientation: _draft.orientation,
+              sizeBucket: selection.first,
+              colorBucket: _draft.colorBucket,
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Text('颜色', style: Theme.of(context).textTheme.labelMedium),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            for (final bucket in kColorBuckets)
+              _SwatchDot(
+                bucket: bucket,
+                selected: _draft.colorBucket == bucket.id,
+                onTap: () => setState(
+                  () => _draft = _GalleryFilter(
+                    orientation: _draft.orientation,
+                    sizeBucket: _draft.sizeBucket,
+                    colorBucket: _draft.colorBucket == bucket.id
+                        ? -1
+                        : bucket.id,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Text(
+          '颜色按封面计算；后台还在补算的图暂不进入颜色筛选结果。',
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            TextButton(
+              onPressed: () => setState(() => _draft = const _GalleryFilter()),
+              child: const Text('清除筛选'),
+            ),
+            const Spacer(),
+            FilledButton(onPressed: _done, child: const Text('完成')),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// 颜色 swatch：32px 圆点，选中加主色描边。名字放 tooltip（桌面悬停可见）。
+class _SwatchDot extends StatelessWidget {
+  const _SwatchDot({
+    required this.bucket,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final ColorBucketInfo bucket;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: bucket.label,
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            color: Color(bucket.swatch),
+            shape: BoxShape.circle,
+            border: Border.all(
+              width: selected ? 3 : 1,
+              color: selected ? scheme.primary : scheme.outlineVariant,
+            ),
+          ),
+          child: selected
+              ? Icon(Icons.check, size: 18, color: scheme.onPrimary)
+              : null,
+        ),
       ),
     );
   }

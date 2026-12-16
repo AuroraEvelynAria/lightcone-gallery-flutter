@@ -16,6 +16,13 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
+/// Caption fill color (Windows 11). Guarded like the attribute above in case
+/// the installed SDK is older.
+#ifndef DWMWA_CAPTIONCOLOR
+#define DWMWA_CAPTIONCOLOR 35
+#endif
+
+
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
 /// Registry key for app theme preference.
@@ -28,6 +35,16 @@ constexpr const wchar_t kGetPreferredBrightnessRegValue[] = L"AppsUseLightTheme"
 
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
+
+// App-set window theme, delivered from Flutter whenever the in-app theme
+// changes. When set, the caption follows the *app* theme instead of the
+// system registry, so switching themes inside the app doesn't leave a
+// stale title bar behind.
+// (Comments in the runner stay English: MSVC on a GBK code page treats
+// non-representable characters as warning C4819, which is an error here.)
+static bool g_app_theme_set = false;
+static BOOL g_app_dark = FALSE;
+static COLORREF g_app_caption = 0;
 
 using EnableNonClientDpiScaling = BOOL __stdcall(HWND hwnd);
 
@@ -282,6 +299,15 @@ void Win32Window::OnDestroy() {
 }
 
 void Win32Window::UpdateTheme(HWND const window) {
+  if (g_app_theme_set) {
+    // The in-app theme wins: Flutter re-delivers it on every theme change,
+    // so system broadcasts must not overwrite it with the registry value.
+    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &g_app_dark,
+                          sizeof(g_app_dark));
+    DwmSetWindowAttribute(window, DWMWA_CAPTIONCOLOR, &g_app_caption,
+                          sizeof(g_app_caption));
+    return;
+  }
   DWORD light_mode;
   DWORD light_mode_size = sizeof(light_mode);
   LSTATUS result = RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
@@ -293,5 +319,17 @@ void Win32Window::UpdateTheme(HWND const window) {
     BOOL enable_dark_mode = light_mode == 0;
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
                           &enable_dark_mode, sizeof(enable_dark_mode));
+  }
+}
+
+void Win32Window::SetAppTheme(bool dark, COLORREF caption_color) {
+  g_app_theme_set = true;
+  g_app_dark = dark ? TRUE : FALSE;
+  g_app_caption = caption_color;
+  if (window_handle_) {
+    DwmSetWindowAttribute(window_handle_, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                          &g_app_dark, sizeof(g_app_dark));
+    DwmSetWindowAttribute(window_handle_, DWMWA_CAPTIONCOLOR, &g_app_caption,
+                          sizeof(g_app_caption));
   }
 }

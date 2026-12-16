@@ -27,6 +27,56 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  // Caption follows the *app* theme: the Flutter side calls setCaptionTheme
+  // on every in-app light/dark switch, handing over the theme background so
+  // the title bar never stays on the stale system color.
+  window_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "lightcone/window",
+          &flutter::StandardMethodCodec::GetInstance());
+  window_channel_->SetMethodCallHandler(
+      [this](
+          const flutter::MethodCall<flutter::EncodableValue>& call,
+          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+              result) {
+        if (call.method_name() != "setCaptionTheme") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* map =
+            std::get_if<flutter::EncodableMap>(call.arguments());
+        if (map == nullptr) {
+          result->Success(nullptr);
+          return;
+        }
+        bool dark = false;
+        int64_t argb = 0;
+        const auto dark_it = map->find(flutter::EncodableValue("dark"));
+        if (dark_it != map->end()) {
+          if (const auto* dark_value = std::get_if<bool>(&dark_it->second)) {
+            dark = *dark_value;
+          }
+        }
+        const auto color_it = map->find(flutter::EncodableValue("color"));
+        if (color_it != map->end()) {
+          // StandardMethodCodec stores a Dart int as int32 or int64;
+          // try both.
+          if (const auto* value64 = std::get_if<int64_t>(&color_it->second)) {
+            argb = *value64;
+          } else if (const auto* value32 =
+                         std::get_if<int32_t>(&color_it->second)) {
+            argb = *value32;
+          }
+        }
+        // Dart's 0xAARRGGBB -> COLORREF 0x00BBGGRR.
+        SetAppTheme(
+            dark,
+            RGB(static_cast<BYTE>((argb >> 16) & 0xFF),
+                static_cast<BYTE>((argb >> 8) & 0xFF),
+                static_cast<BYTE>(argb & 0xFF)));
+        result->Success(nullptr);
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });

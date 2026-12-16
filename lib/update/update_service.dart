@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -58,12 +59,26 @@ class UpdateService {
 
   static const _repo = 'AuroraEvelynAria/lightcone-gallery-flutter';
 
-  /// Release 资产的固定文件名。
+  /// 与 pubspec.yaml 的 version 保持一致。
+  ///
+  /// Windows 没有原生通道可问版本号，检查更新/关于页直接用它；
+  /// Android 原生通道读不到时也拿它兜底。没有引 package_info ——
+  /// 为一行版本号多一个插件不划算。
+  static const appVersionFallback = '1.2.7+10';
+
+  /// Release 资产的固定文件名（两端各一个）。
   ///
   /// 不能带版本号：检查更新走的是 releases/latest 的 302 重定向，只拿得到
   /// tag，拼不出「带版本号的资产名」。固定名还能让下载地址直接指向
   /// /releases/latest/download/...，完全不经过 API。
-  static const _assetName = 'lightcone-gallery-android.apk';
+  static String get _assetName => Platform.isWindows
+      ? 'lightcone-gallery-windows-x64.zip'
+      : 'lightcone-gallery-android.apk';
+
+  /// 供测试断言的公开入口（真实调用走上面的私有 getter）。
+  @visibleForTesting
+  static String get downloadAssetName => _assetName;
+
   static const _channel = MethodChannel('com.lightcone.gallery/update');
 
   /// GitHub 匿名访问是 60 次/小时/IP，走代理时出口还是共享 IP。
@@ -76,18 +91,42 @@ class UpdateService {
   /// 当前下载的取消句柄。UI 不必 import dio，只需调 [cancelDownload]。
   static CancelToken? _activeCancel;
 
-  /// 当前安装包的版本。原生读 PackageManager，不依赖 pubspec 常量。
+  /// 当前安装包的版本。
+  ///
+  /// Android 读 PackageManager；Windows 没有原生通道，直接用
+  /// [appVersionFallback]（与 pubspec 同步维护）。
   static Future<({String versionName, int versionCode})> appVersion() async {
-    final raw = await _channel.invokeMapMethod<String, Object?>('appVersion');
+    if (Platform.isWindows) return _parseVersion(appVersionFallback);
+    try {
+      final raw = await _channel.invokeMapMethod<String, Object?>('appVersion');
+      return (
+        versionName: (raw?['versionName'] as String?) ?? '0.0.0',
+        versionCode: (raw?['versionCode'] as num?)?.toInt() ?? 0,
+      );
+    } catch (_) {
+      // 通道不可用（测试/异常环境）：退回编译期常量，别让检查更新直接炸。
+      return _parseVersion(appVersionFallback);
+    }
+  }
+
+  static ({String versionName, int versionCode}) _parseVersion(String raw) {
+    final parts = raw.split('+');
     return (
-      versionName: (raw?['versionName'] as String?) ?? '0.0.0',
-      versionCode: (raw?['versionCode'] as num?)?.toInt() ?? 0,
+      versionName: parts.first,
+      versionCode: int.tryParse(parts.length > 1 ? parts[1] : '') ?? 0,
     );
   }
 
-  /// 是否已被允许安装未知应用。Android 8 以下恒为 true。
-  static Future<bool> canInstall() async =>
-      (await _channel.invokeMethod<bool>('canInstall')) ?? false;
+  /// 是否已被允许安装未知应用。Android 8 以下恒为 true；桌面端没有这道
+  /// 授权（更新包是 zip，用户自己解压），同样恒为 true。
+  static Future<bool> canInstall() async {
+    if (Platform.isWindows) return true;
+    try {
+      return (await _channel.invokeMethod<bool>('canInstall')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// 跳到本应用的「安装未知应用」授权页。
   static Future<bool> openInstallSettings() async =>
@@ -96,7 +135,9 @@ class UpdateService {
   /// 拉起系统安装器。[path] 必须落在 cache 目录（file_paths.xml 已暴露）。
   static Future<bool> install(String path) async {
     try {
-      return (await _channel.invokeMethod<bool>('installApk', {'path': path})) ??
+      return (await _channel.invokeMethod<bool>('installApk', {
+            'path': path,
+          })) ??
           false;
     } on PlatformException catch (e) {
       throw UpdateException(e.message ?? '拉起安装器失败');
@@ -172,10 +213,7 @@ class UpdateService {
     try {
       final res = await dio.head<dynamic>(
         url,
-        options: Options(
-          followRedirects: true,
-          validateStatus: (_) => true,
-        ),
+        options: Options(followRedirects: true, validateStatus: (_) => true),
       );
       if (res.statusCode != 200) return 0;
       return int.tryParse(res.headers.value('content-length') ?? '') ?? 0;
@@ -200,10 +238,11 @@ class UpdateService {
     return '';
   }
 
-  /// 下载 APK 到 cache 目录，返回本地路径。
+  /// 下载更新包，返回本地路径。
   ///
-  /// 缓存目录正是 file_paths.xml 里暴露给 FileProvider 的那个，
-  /// 下载完可以直接交给安装器，不用再挪一次文件。
+  /// Android 落缓存目录 —— 那正是 file_paths.xml 里暴露给 FileProvider 的
+  /// 位置，下载完直接交给安装器；Windows 落「下载」文件夹 —— 桌面没有
+  /// 安装器，用户要自己解压替换，藏在 temp 里根本找不到。
   static Future<String> download(
     UpdateInfo info, {
     String? proxy,
@@ -211,8 +250,17 @@ class UpdateService {
   }) async {
     final cancelToken = CancelToken();
     _activeCancel = cancelToken;
-    final dir = await getTemporaryDirectory();
-    final target = File(p.join(dir.path, info.fileName));
+    late final String dirPath;
+    if (Platform.isWindows) {
+      final home = Platform.environment['USERPROFILE'];
+      dirPath = (home != null && home.isNotEmpty)
+          ? p.join(home, 'Downloads')
+          : (await getTemporaryDirectory()).path;
+      await Directory(dirPath).create(recursive: true);
+    } else {
+      dirPath = (await getTemporaryDirectory()).path;
+    }
+    final target = File(p.join(dirPath, info.fileName));
 
     // 上次下到一半的残留会让用户以为「下好了却装不上」，先清掉。
     if (await target.exists()) await target.delete();
@@ -246,12 +294,14 @@ class UpdateService {
     _activeCancel = null;
   }
 
-  /// 清掉缓存目录里下过的旧 APK。
+  /// 清掉缓存目录里下过的旧安装包（Android）。
   static Future<void> clearCache() async {
     try {
       final dir = await getTemporaryDirectory();
       for (final e in await dir.list().toList()) {
-        if (e is File && e.path.endsWith('.apk')) await e.delete();
+        if (e is File && (e.path.endsWith('.apk') || e.path.endsWith('.zip'))) {
+          await e.delete();
+        }
       }
     } catch (_) {
       // 清缓存失败不影响主流程。

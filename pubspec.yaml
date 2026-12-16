@@ -45,6 +45,9 @@ dependencies:
   url_launcher: ^6.3.3
   image_size_getter: ^2.4.1
   archive: ^4.6.0
+  # 设桌面壁纸的 FFI 内存分配（calloc / toNativeUtf16）。本来是传递依赖，
+  # pub add 会因锁文件里的镜像 URL 报跨源冲突，所以手写这行再 pub get。
+  ffi: ^2.0.0
 
 dev_dependencies:
   flutter_test:

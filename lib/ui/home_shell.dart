@@ -2,11 +2,13 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../state/app_settings.dart';
 import '../state/app_state.dart';
 import 'artworks_screen.dart';
 import 'browse_screen.dart';
 import 'desktop/desktop_shell.dart';
 import 'gallery_screen.dart';
+import 'glass_surface.dart';
 import 'search_screen.dart';
 import 'settings_screen.dart';
 
@@ -157,17 +159,28 @@ class _MobileShellState extends State<MobileShell> {
           : pages,
       bottomNavigationBar: wide
           ? null
-          : NavigationBar(
-              selectedIndex: _index,
-              onDestinationSelected: (index) => setState(() => _index = index),
-              destinations: [
-                for (final tab in _tabs)
-                  NavigationDestination(
-                    icon: Icon(tab.icon),
-                    selectedIcon: Icon(tab.active),
-                    label: tab.label,
-                  ),
-              ],
+          : ClipRRect(
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(18),
+              ),
+              child: GlassSurface(
+                enabled: AppSettingsScope.of(context).glassEffect,
+                child: NavigationBar(
+                  // 玻璃底透出来：主题的 panel 背景在这里关掉。
+                  backgroundColor: Colors.transparent,
+                  selectedIndex: _index,
+                  onDestinationSelected: (index) =>
+                      setState(() => _index = index),
+                  destinations: [
+                    for (final tab in _tabs)
+                      NavigationDestination(
+                        icon: Icon(tab.icon),
+                        selectedIcon: Icon(tab.active),
+                        label: tab.label,
+                      ),
+                  ],
+                ),
+              ),
             ),
     );
   }

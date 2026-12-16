@@ -10,7 +10,10 @@ import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../data/models.dart';
+import '../data/organize.dart';
 import 'media_backend.dart';
+import 'windows_clipboard.dart';
+import 'windows_wallpaper.dart';
 
 const _imageExtensions = {
   '.jpg',
@@ -113,7 +116,11 @@ class WindowsMediaBackend implements MediaBackend {
     List<String> paths, {
     String? text,
     bool asFile = false,
-  }) => revealInExplorer(paths);
+  }) {
+    // 桌面没有系统分享面板：把文件放进剪贴板（CF_HDROP），Ctrl+V 可粘进
+    // 聊天窗口 / 邮件 / 任意文件夹 —— 这是桌面端「分享」最贴切的语义。
+    return WindowsClipboard.copyFiles(paths);
+  }
 
   @override
   Future<bool> saveToGallery(String path, {String? name}) async {
@@ -138,8 +145,12 @@ class WindowsMediaBackend implements MediaBackend {
   }
 
   @override
-  Future<bool> setWallpaper(String path, {String target = 'home'}) async =>
-      false;
+  Future<bool> setWallpaper(String path, {String target = 'home'}) async {
+    // Windows 只支持主屏；锁屏要 WinRT（Windows.System.UserProfile.LockScreen），
+    // 'lock' / 'both' 明确返回 false，调用方的 UI 不该在桌面给出这两项。
+    if (target != 'home') return false;
+    return WindowsWallpaper.setDesktopWallpaper(path);
+  }
 
   @override
   Future<bool> openUrl(String url) async {
@@ -164,6 +175,14 @@ class WindowsMediaBackend implements MediaBackend {
       return false;
     }
   }
+
+  @override
+  Future<OrganizeOutcome> organizeByArtist({
+    required String root,
+    required String rootRelative,
+    required List<OrganizeMove> moves,
+    String? dbBackupPath,
+  }) async => OrganizeOutcome(ok: false, unsupported: true);
 }
 
 List<MediaImageDto> _scanDirectory(

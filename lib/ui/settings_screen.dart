@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../data/db.dart';
 import '../data/models.dart';
+import '../data/organize.dart';
 import '../state/app_settings.dart';
 import '../state/app_state.dart';
 import 'brand.dart';
@@ -30,12 +31,8 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  // 与 pubspec.yaml 的 version 保持一致（没有引 package_info：为一行版本号
-  // 多一个插件不划算）
-  static const _version = '1.1.0+2';
-
-  /// 安装包的真实版本（原生读 PackageManager）。读不到时回退到 [_version] ——
-  /// 那个常量只保证「没通道时不空白」，别指望它和 pubspec 永远同步。
+  /// 应用版本显示。Android 走原生 PackageManager；Windows 没有通道，
+  /// 用 UpdateService 的编译期常量（与 pubspec 同步维护）。
   String _appVersion = '';
 
   GalleryStats? _stats;
@@ -56,14 +53,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.dispose();
   }
 
-  /// Windows 端没有更新通道（自动更新只做 Android），返回空串。
+  /// 关于页的版本号：Android 读 PackageManager，Windows 用编译期常量。
   Future<String> _readAppVersion() async {
-    if (!Platform.isAndroid) return '';
     try {
       final v = await UpdateService.appVersion();
       return v.versionName;
     } catch (_) {
-      return '';
+      return UpdateService.appVersionFallback.split('+').first;
     }
   }
 
@@ -170,6 +166,94 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await _load();
   }
 
+  /// 按画师整理根目录散文件：先算计划给确认框，再让原生层移动。
+  Future<void> _organizeByArtist() async {
+    if (_busy) return;
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _busy = true);
+    OrganizePlan plan;
+    try {
+      plan = await widget.state.buildOrganizePlan();
+    } catch (e) {
+      if (mounted) setState(() => _busy = false);
+      messenger.showSnackBar(SnackBar(content: Text('读取目录失败：$e')));
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (plan.isEmpty) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('根目录没有散落的 {pid}_p{n} 文件')),
+      );
+      return;
+    }
+    final theme = Theme.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('按画师整理目录？'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                plan.moves.isEmpty
+                    ? '没有可自动整理的文件（缺少画师元数据）'
+                    : '将把根目录的 ${plan.moves.length} 个文件移进对应画师文件夹：',
+              ),
+              if (plan.moves.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                for (final move in plan.moves.take(8))
+                  Text(
+                    '${move.name} → ${move.folder}/',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                if (plan.moves.length > 8)
+                  Text(
+                    '… 共 ${plan.moves.length} 个文件',
+                    style: theme.textTheme.bodySmall,
+                  ),
+              ],
+              if (plan.skipped.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  '跳过 ${plan.skipped.length} 个（缺画师元数据）：'
+                  '${plan.skipped.map((s) => s.name).join('、')}',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.error,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Text(
+                '仅根目录顶层文件参与；整理前会把数据库备份到「下载」，'
+                '系统会弹一次写入授权。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: plan.moves.isEmpty
+                ? null
+                : () => Navigator.pop(context, true),
+            child: const Text('开始整理'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await _run(() => widget.state.applyOrganizeByArtist(plan));
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = AppSettingsScope.of(context);
@@ -197,6 +281,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     onChanged: (value) => settings.setBlurR18(value),
                     title: const Text('模糊 R-18 封面'),
                     subtitle: const Text('只在网格里打码，点进详情正常显示'),
+                  ),
+                  SwitchListTile(
+                    value: settings.glassEffect,
+                    onChanged: (value) => settings.setGlassEffect(value),
+                    title: const Text('毛玻璃效果'),
+                    subtitle: const Text('底部导航 / 搜索框 / 看图顶栏使用玻璃背景，低端机可关闭'),
                   ),
                 ],
               ),
@@ -241,6 +331,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     enabled: !_busy,
                     onTap: () => _run(widget.state.scanAll),
                   ),
+                  if (Platform.isAndroid)
+                    ListTile(
+                      leading: const Icon(Icons.drive_file_move_outline),
+                      title: const Text('按画师整理目录'),
+                      subtitle: const Text(
+                        '把根目录散落的 {pid}_p{n} 文件移进「画师名_UID」文件夹（先确认）',
+                      ),
+                      enabled: !_busy,
+                      onTap: _organizeByArtist,
+                    ),
                   SwitchListTile(
                     secondary: const Icon(Icons.auto_awesome_outlined),
                     value: settings.autoMeta,
@@ -396,22 +496,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     title: const Text('光锥图库 · Flutter 版'),
                     subtitle: Text(
-                      '版本 ${_appVersion.isEmpty ? _version : _appVersion} · 索引 schema v12\n'
+                      '版本 ${_appVersion.isEmpty ? UpdateService.appVersionFallback.split('+').first : _appVersion} · 索引 schema v12\n'
                       '与桌面端共用同一套表结构',
                     ),
                     isThreeLine: true,
                   ),
-                  if (Platform.isAndroid)
-                    ListTile(
-                      leading: const Icon(Icons.system_update_alt),
-                      title: const Text('检查更新'),
-                      subtitle: Text(
-                        _appVersion.isEmpty
-                            ? '从 GitHub Releases 获取最新版'
-                            : '当前版本 $_appVersion',
-                      ),
-                      onTap: _checkUpdate,
+                  // 检查更新两端都开放：Android 下完拉安装器，Windows 下完
+                  // 打开「下载」文件夹让用户自己解压替换。
+                  ListTile(
+                    leading: const Icon(Icons.system_update_alt),
+                    title: const Text('检查更新'),
+                    subtitle: Text(
+                      _appVersion.isEmpty
+                          ? '从 GitHub Releases 获取最新版'
+                          : '当前版本 $_appVersion',
                     ),
+                    onTap: _checkUpdate,
+                  ),
                   _InfoBlock(
                     icon: Icons.storage_outlined,
                     title: '数据库',

@@ -6,8 +6,12 @@
 
 | 平台 | 文件 |
 |---|---|
-| Android 8.0+ | `lightcone-gallery-android.apk` |
-| Windows x64 | `lightcone-gallery-windows-x64.zip` |
+| Android 8.0+（64 位 arm64，推荐） | `lightcone-gallery-android.apk`（约 20.6 MB） |
+| Android 8.0+（32 位 armv7 备用） | `lightcone-gallery-android-armv7.apk`（约 18.5 MB） |
+| Windows x64 | `lightcone-gallery-windows-x64.zip`（约 13.3 MB） |
+
+> Android 包已按 ABI 拆分：主包只含 arm64-v8a，由原 universal 包 60 MB 精简到 20.6 MB；
+> 32 位老设备请手动安装 armv7 备用包；模拟器用的 x86_64 不再分发。
 
 ## 这一版新增
 
@@ -39,13 +43,15 @@
 
 ## 安装 / 更新
 
-- **Android**：正式签名，可直接覆盖安装；应用内「设置 → 关于 → 检查更新」可用。
+- **Android**：正式签名，可直接覆盖安装；应用内「设置 → 关于 → 检查更新」下载 arm64 主包
+  （32 位老设备请手动下载 armv7 备用包）。
 - **Windows**：解压 zip 后运行 `lightcone_flutter.exe`；应用内检查更新会下载同名固定资产。
 - 数据库 schema 保持 v12，与旧版及 Tauri 版数据兼容。
 
 ## 校验
 
 ```
-f883ca8bad673687558069f985f0c94258f6507e12665cc4a551dcd6934e9702  lightcone-gallery-android.apk
+71fe5543229acc036160ece62560f220dbd9afc1d02de6bea8fd9de1f15d251a  lightcone-gallery-android.apk
+6290119c93be95bcfd6b863fa9281dc69335d182242426507fb059599f445b1a  lightcone-gallery-android-armv7.apk
 b4d853d2cc31df0f5f9a7f272b46f4b8691216b2ffa02b6c60efb1dc86013304  lightcone-gallery-windows-x64.zip
 ```

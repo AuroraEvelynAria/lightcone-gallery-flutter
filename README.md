@@ -9,8 +9,10 @@
 
 - **Windows x64**：[lightcone-gallery-windows-x64.zip](https://github.com/AuroraEvelynAria/lightcone-gallery-flutter/releases/latest/download/lightcone-gallery-windows-x64.zip)
   —— 解压后双击 `lightcone_flutter.exe`，首次启动选一个含 `{pid}_p{n}` 的目录。
-- **Android**：[lightcone-gallery-android.apk](https://github.com/AuroraEvelynAria/lightcone-gallery-flutter/releases/latest/download/lightcone-gallery-android.apk)
-  —— Android 8.0+，正式签名，支持应用内检查更新。
+- **Android（64 位，推荐）**：[lightcone-gallery-android.apk](https://github.com/AuroraEvelynAria/lightcone-gallery-flutter/releases/latest/download/lightcone-gallery-android.apk)
+  —— Android 8.0+ arm64，约 20.6 MB；正式签名，支持应用内检查更新。
+- **Android（32 位老设备备用）**：[lightcone-gallery-android-armv7.apk](https://github.com/AuroraEvelynAria/lightcone-gallery-flutter/releases/latest/download/lightcone-gallery-android-armv7.apk)
+  —— armeabi-v7a，约 18.5 MB，手动下载安装（应用内更新按 64 位包分发）。
 
 两端的元数据、收藏、评分与标签画廊可以通过「元数据包」或整库备份互传；
 Windows 端支持桌面壁纸、剪贴板复制分享与应用内检查更新，暂不含安装包与持久缩略图缓存。

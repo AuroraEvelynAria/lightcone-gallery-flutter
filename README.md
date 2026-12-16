@@ -7,13 +7,13 @@
 
 ## 下载
 
-- **Windows x64**：[lightcone-gallery-windows-x64-v1.1.0.zip](https://github.com/AuroraEvelynAria/lightcone-gallery-flutter/releases/download/v1.1.0/lightcone-gallery-windows-x64-v1.1.0.zip)
+- **Windows x64**：[lightcone-gallery-windows-x64.zip](https://github.com/AuroraEvelynAria/lightcone-gallery-flutter/releases/latest/download/lightcone-gallery-windows-x64.zip)
   —— 解压后双击 `lightcone_flutter.exe`，首次启动选一个含 `{pid}_p{n}` 的目录。
-- **Android**：[lightcone-gallery-android-v1.1.0.apk](https://github.com/AuroraEvelynAria/lightcone-gallery-flutter/releases/download/v1.1.0/lightcone-gallery-android-v1.1.0.apk)
-  —— Android 8.0+，release 包用 debug 签名，可直接覆盖安装。
+- **Android**：[lightcone-gallery-android.apk](https://github.com/AuroraEvelynAria/lightcone-gallery-flutter/releases/latest/download/lightcone-gallery-android.apk)
+  —— Android 8.0+，正式签名，支持应用内检查更新。
 
 两端的元数据、收藏、评分与标签画廊可以通过「元数据包」或整库备份互传；
-Windows 端是 MVP，暂不含安装包、分享与壁纸功能。
+Windows 端支持桌面壁纸、剪贴板复制分享与应用内检查更新，暂不含安装包与持久缩略图缓存。
 
 <p align="center">
   <a href="docs/screenshots/gallery.jpg"><img src="docs/screenshots/gallery.jpg" width="70%" alt="图库：一个作品一张卡" /></a>

@@ -64,7 +64,7 @@ class UpdateService {
   /// Windows 没有原生通道可问版本号，检查更新/关于页直接用它；
   /// Android 原生通道读不到时也拿它兜底。没有引 package_info ——
   /// 为一行版本号多一个插件不划算。
-  static const appVersionFallback = '1.2.7+10';
+  static const appVersionFallback = '1.3.0+11';
 
   /// Release 资产的固定文件名（两端各一个）。
   ///

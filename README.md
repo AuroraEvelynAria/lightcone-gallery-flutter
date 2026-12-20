@@ -1,5 +1,7 @@
 # 光锥图库 · LightCone Gallery（Android / Windows · Flutter）
 
+<a href="https://github.com/delip/declauded"><img src="https://raw.githubusercontent.com/delip/declauded/main/svg/declauded-flat-square.svg" alt="declauded" height="20"/></a>
+
 > 本地优先的 Pixiv 作品仓库：索引 pixez 下载到的图，按作品归组、竖排长图看画，
 > 收藏 / 评分 / 标签画廊全部离线可用。与 Tauri 版
 > [lightcone-gallery](https://github.com/AuroraEvelynAria/lightcone-gallery)
@@ -514,6 +516,6 @@ DLL 与 `data` 一起分发）。
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。
+[MITNC-1.0](LICENSE)（MIT + NO CLAUDE License），见 [LICENSE](LICENSE)；仓库协作与 No Claude 规则见 [NO-CLAUDE.md](NO-CLAUDE.md)。
 
 
